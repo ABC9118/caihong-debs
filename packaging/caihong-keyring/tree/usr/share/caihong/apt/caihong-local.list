@@ -1,0 +1,2 @@
+# 主源：整仓 tar.zst 解包到本地，无网络也能装（fetch_release.sh 会建好目录）
+deb [signed-by=/usr/share/keyrings/caihong.gpg] file:///opt/caihong/repo stable main

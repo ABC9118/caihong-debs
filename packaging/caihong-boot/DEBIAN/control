@@ -1,0 +1,14 @@
+Package: caihong-boot
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: admin
+Priority: optional
+Depends: caihong-platform, python3
+Recommends: caihong-slotctl
+Description: slot switcher between Android and Ubuntu on caihong
+ Writes the Linux boot image into boot_a with a signed-off backup of
+ the previous content, flips the GPT attribute via caihong-slotctl,
+ and keeps an idempotent state file so a resume after power loss can
+ tell "switch happened" from "switch half happened".

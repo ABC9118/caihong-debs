@@ -1,0 +1,12 @@
+Package: caihong-keyring
+Version: 0.1.0
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: admin
+Priority: optional
+Depends: gnupg, apt
+Description: caihong apt repository signing key and source templates
+ Ships the repository public key plus two source templates. No apt
+ source is enabled by default: an unreachable source must never make
+ apt update fail. Use caihong-apt-setup local|online to enable one.

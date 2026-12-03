@@ -1,0 +1,14 @@
+#!/bin/sh
+# caihong-apt-setup local|online|off|status
+set -e
+T=/etc/apt/sources.list.d/caihong.list
+S=/usr/share/caihong/apt
+case "${1:-status}" in
+  local|online)
+    install -m 0644 "$S/caihong-$1.list" "$T"
+    echo "已启用 $1 源："; cat "$T" ;;
+  off)
+    rm -f "$T"; echo "已停用 caihong 源" ;;
+  status)
+    [ -f "$T" ] && { echo "已启用："; cat "$T"; } || echo "caihong 源未启用" ;;
+esac

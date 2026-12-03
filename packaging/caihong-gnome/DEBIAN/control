@@ -1,0 +1,16 @@
+Package: caihong-gnome
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: gnome
+Priority: optional
+Depends: caihong-platform, gnome-shell, gnome-session, gdm3,
+ nautilus, gnome-terminal
+Recommends: caihong-desktop-gnome
+Conflicts: caihong-kde
+Description: GNOME defaults for caihong
+ GDM config, GNOME defaults, and the inverse of what caihong-kde does:
+ on GNOME sleep/suspend must stay usable, so this package unmasks the
+ sleep targets that caihong-kde masks, and hands the power key back to
+ logind/the PMIC instead of stealing short presses.

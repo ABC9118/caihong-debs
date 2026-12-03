@@ -1,0 +1,12 @@
+[Unit]
+Description=caihong-boot: settle a pending slot switch
+After=multi-user.target local-fs.target
+ConditionPathExists=/var/lib/caihong/bootctl/state.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/caihong-boot resume
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

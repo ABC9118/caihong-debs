@@ -1,0 +1,4 @@
+# 平板走 Wi-Fi/代理，偶发超时不想直接失败
+Acquire::Retries "5";
+Acquire::http::Timeout "25";
+Acquire::https::Timeout "25";

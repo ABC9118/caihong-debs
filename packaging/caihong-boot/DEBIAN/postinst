@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+case "$1" in
+configure)
+    mkdir -p /var/lib/caihong/bootctl/prev /var/lib/caihong/boot
+    chmod 0700 /var/lib/caihong/bootctl /var/lib/caihong/bootctl/prev
+    systemctl daemon-reload || true
+    systemctl enable caihong-boot-verify.service >/dev/null 2>&1 || true
+    ;;
+esac
+exit 0

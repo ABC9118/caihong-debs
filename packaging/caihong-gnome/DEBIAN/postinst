@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+case "$1" in
+configure)
+    # GNOME 要能睡：把 caihong-kde 的 mask 全撤掉（幂等）
+    systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
+    systemctl --system daemon-reload || true
+    # 电源键交回 logind（短按 = 锁屏/熄屏，长按 = PMIC 强关）
+    mkdir -p /etc/caihong
+    printf '# GNOME 口径：服务不接管电源键\nmode=off\n' > /etc/caihong/powerkey.conf
+    chmod 0644 /etc/caihong/powerkey.conf
+    systemctl try-restart caihong-powerkey.service >/dev/null 2>&1 || true
+    ;;
+esac
+exit 0
