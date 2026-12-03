@@ -141,6 +141,9 @@ jobs:
             [ -f "$d/DEBIAN/control" ] || continue
             [ -d "$d/tree" ] && sudo cp -a "$d/tree/." "staging/$pkg/"
           done
+          # caihong-slotctl 现由 caihong-boot 包自带静态二进制；platform 从旧镜像 .list 抓到的
+          # /usr/local/bin/caihong-slotctl 必须剔除，否则与 caihong-boot 同路径 dpkg 覆盖冲突。
+          sudo rm -f staging/caihong-platform/usr/local/bin/caihong-slotctl
           sudo mkdir -p staging/caihong-kernel/usr/share/caihong
           BOOT_SHA=$(sha256sum dist/caihong-boot-linux.img | cut -d' ' -f1)
           KREL=$(cat packaging/caihong-kernel/VERSION)
