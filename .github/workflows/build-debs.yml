@@ -173,10 +173,27 @@ jobs:
           ls -l "$SYSROOT/include/bits/wordsize.h"
           echo "== 头文件搜索路径 =="
           echo | aarch64-linux-gnu-gcc -E -Wp,-v - 2>&1 | sed -n '/#include <...> search starts here/,/End of search list/p'
-          rm -rf /tmp/slotctl-src
-          # 源码仍在 image 仓 android_switcher 下（Android JNI 与 Linux CLI 共用），
-          # 这里只取编译所需的 4 个 C 文件；bootctrl_impl.c 依赖 <sys/system_properties.h>，
-          # 是 Android HAL 层，Linux 侧不需要，别编进来。
+          rm -rf /tmp/slotctl-src /tmp/android-shim
+          # 源码仍在 image 仓 android_switcher 下（Android JNI 与 Linux CLI 共用）。
+          # bootctrl_impl.c 是 bootctl 结构体的唯一实现（caihong_slotctl.c 只调用它），
+          # 必须编进来；它唯一的 Android 依赖是 <sys/system_properties.h> 的
+          # __system_property_get（读 ro.boot.slot_suffix），Linux 侧用空实现 shim 掉，
+          # 槽位判断走 GPT，不依赖该属性。
+          mkdir -p /tmp/android-shim/sys
+          cat > /tmp/android-shim/sys/system_properties.h <<'EOF'
+          #ifndef _SYS_SYSTEM_PROPERTIES_H
+          #define _SYS_SYSTEM_PROPERTIES_H
+          int __system_property_get(const char *name, char *value);
+          #endif
+          EOF
+          cat > /tmp/android-shim/android_shim.c <<'EOF'
+          #include <sys/system_properties.h>
+          int __system_property_get(const char *name, char *value) {
+              (void)name;
+              if (value) value[0] = '\0';
+              return 0;
+          }
+          EOF
           git clone --depth=1 -b feat/deb-packaging \
             https://github.com/ABC9118/OnePlus-Pad-Pro-DualBoot.git /tmp/slotctl-src
           cd /tmp/slotctl-src/android_switcher/app/src/main/cpp
@@ -184,10 +201,12 @@ jobs:
             --sysroot="$SYSROOT" \
             -isystem "$SYSROOT/include" \
             -isystem "$SYSROOT/usr/include" \
+            -I/tmp/android-shim \
             -Wall \
             -Wl,--wrap=gpt_utils_set_xbl_boot_partition \
             -o /tmp/caihong-slotctl \
-            caihong_slotctl.c gpt-utils.c crc32.c ufs-bsg.c -I.
+            caihong_slotctl.c bootctrl_impl.c gpt-utils.c crc32.c ufs-bsg.c \
+            /tmp/android-shim/android_shim.c -I.
           file /tmp/caihong-slotctl
           mkdir -p "$GITHUB_WORKSPACE/staging/caihong-boot/usr/local/bin"
           cp /tmp/caihong-slotctl "$GITHUB_WORKSPACE/staging/caihong-boot/usr/local/bin/caihong-slotctl"
