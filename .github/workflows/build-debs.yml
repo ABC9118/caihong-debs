@@ -306,7 +306,7 @@ jobs:
         run: |
           set -e
           TAG="apt-$VERSION"
-          ASSETS=(dist/*.deb "caihong-apt-repo-$VERSION.tar.zst" SHA256SUMS.debs)
+          ASSETS=(dist/*.deb dist/caihong-boot-linux.img "caihong-apt-repo-$VERSION.tar.zst" SHA256SUMS.debs)
           {
             echo "# caihong 设备包 $VERSION"
             echo
