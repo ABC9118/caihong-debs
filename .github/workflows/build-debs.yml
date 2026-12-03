@@ -1,26 +1,15 @@
 name: build-debs
 
-# 出包 + 建签名 APT 仓库 + 发 Release（本仓唯一的发布入口）
+# 出包 + 建签名 APT 仓库 + 发 Release（本仓唯一发布入口）
 #
-# 输入：镜像仓的一个 release tag。两样东西必须来自同一个 tag：
-#   - caihong-ubuntu26-rootfs.ext4.sparse.img.zst.part-*  参考 rootfs
-#   - caihong-boot-linux.img                              boot 镜像（内核与模块同源）
+# 出包模型（2026-12-04 修订）：
+#   deb 装配线出的镜像里，设备文件已被 caihong-* 包拥有，所以不能靠「无主文件」重建。
+#   做法：按镜像 /var/lib/dpkg/info/<pkg>.list 的归属把文件抽回来，再用 packaging/<pkg>/tree 覆盖。
 #
-# 出包模型（2026-12-03 修订，很关键）：
-#   deb 装配线出的镜像里，设备文件早就被 caihong-* 包「拥有」了，
-#   所以不能用「无主文件」重建（那套只适用于老的单体镜像，会出 876 B 的空壳）。
-#   现在的做法是按镜像里 /var/lib/dpkg/info/<pkg>.list 的归属把文件捞回来，
-#   再用 packaging/<pkg>/tree 覆盖手写内容。tree 永远最后赢。
-#
-# 产物（挂在 Release apt-<version> 下）：
-#   - *.deb（15 个）
-#   - caihong-apt-repo-<version>.tar.zst   完整 apt 树，设备端解包成 file:// 本地源
-#   - SHA256SUMS.debs
-# 同一份 apt 树还会 force-push 到 stable 分支，供 raw + gh-proxy 在线源使用。
-#
-# 版本规则：不填 version 时 0.YYYYMMDD.N，N = 当天已有 apt-* tag 数 + 1。
-# 内核包 Version 单独规范：7.3.0-g65fe223c56b8-dirty -> 7.3.0+git65fe223.<日期>.<N>
-# （只改 Version 字段，/lib/modules 目录名和 vermagic 都不动）
+# 两个曾把构建拖到一小时的坑，已固化在下面，别改回去：
+#   1. tar 抽文件必须 --no-recursion。.list 里有目录项，递归就会把整棵 /usr/share 抽进来
+#      （caihong-im 变成 1.1 GB 就是这么来的）。
+#   2. dpkg-deb 用 -Zzstd -z9，不要 -Zxz：xz 单线程压 1.4 GB 模块树要半小时。
 
 on:
   workflow_dispatch:
@@ -35,7 +24,6 @@ on:
 
 permissions:
   contents: write
-
 concurrency:
   group: build-debs
   cancel-in-progress: false
@@ -49,7 +37,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -66,9 +54,7 @@ jobs:
           KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: |
           set -e
-          if [ -z "${KEY:-}" ]; then
-            echo "::error::仓库 secret APT_GPG_PRIVATE_KEY 没配置，无法签名"; exit 1
-          fi
+          [ -n "${KEY:-}" ] || { echo "::error::secret APT_GPG_PRIVATE_KEY 没配"; exit 1; }
           printf '%s' "$KEY" | gpg --batch --import
           gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}' > /tmp/fpr
           echo "签名指纹: $(cat /tmp/fpr)"
@@ -83,7 +69,6 @@ jobs:
           if [ -n "${IN_VERSION:-}" ]; then
             V="$IN_VERSION"
           else
-            # 版本号按北京时间取日期，跟设备上看到的一致
             D="$(TZ=Asia/Shanghai date +%Y%m%d)"
             N=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
                   --json tagName --jq "[.[].tagName | select(startswith(\"apt-0.$D.\"))] | length" 2>/dev/null || echo 0)
@@ -117,24 +102,21 @@ jobs:
           set -e
           sudo mkdir -p /mnt/root
           sudo mount -o loop,ro rootfs.raw /mnt/root
-          echo "已装 caihong 包："
+          echo "镜像里 caihong-* 的 dpkg 记录数："
           ls /mnt/root/var/lib/dpkg/info/ | grep -c '^caihong-' || true
-          # 镜像里有 0700 root 目录，du 必须 sudo，否则权限错误让 set -e 挂掉
           sudo du -sh /mnt/root
 
       - name: 组装 staging（按 dpkg 归属抓文件）
         run: |
           set -e
           ROOT=/mnt/root
-          # 1) DEBIAN + tree 先落位（tree 的内容在后面覆盖，手写优先）
           for d in packaging/*/; do
             pkg=$(basename "$d")
             [ -f "$d/DEBIAN/control" ] || continue
             mkdir -p "staging/$pkg"
             sudo cp -a "$d/DEBIAN" "staging/$pkg/"
-            if [ -d "$d/tree" ]; then sudo cp -a "$d/tree/." "staging/$pkg/"; fi
+            [ -d "$d/tree" ] && sudo cp -a "$d/tree/." "staging/$pkg/"
           done
-          # 2) 按镜像里已安装的文件清单抓真实文件（用 tar 管道，一次进程拷完一个包）
           df -h / | tail -1
           for d in packaging/*/; do
             pkg=$(basename "$d")
@@ -144,23 +126,21 @@ jobs:
               echo "$pkg: 镜像里没装，只出 tree 内容"
               continue
             fi
-            awk 'sub(/^\//,"")' "$lst" > "/tmp/l.$pkg"
+            awk 'sub(/^\\//,"")' "$lst" > "/tmp/l.$pkg"
             n=$(wc -l < "/tmp/l.$pkg")
             sudo mkdir -p "staging/$pkg"
-            if ! sudo tar -C "$ROOT" -cf - -T "/tmp/l.$pkg" 2>/dev/null \
+            if ! sudo tar -C "$ROOT" --no-recursion -cf - -T "/tmp/l.$pkg" 2>/dev/null \
                  | sudo tar -C "staging/$pkg" -xpf - 2>/dev/null; then
               echo "::error::$pkg 从镜像抽文件失败"
               exit 1
             fi
-            echo "$pkg <- $n 个路径"
+            echo "$pkg <- $n 个路径, staging $(du -sh "staging/$pkg" | cut -f1)"
           done
-          # 3) tree 再盖一次，保证手写文件不会被镜像里的旧版本顶掉
           for d in packaging/*/; do
             pkg=$(basename "$d")
             [ -f "$d/DEBIAN/control" ] || continue
-            if [ -d "$d/tree" ]; then sudo cp -a "$d/tree/." "staging/$pkg/"; fi
+            [ -d "$d/tree" ] && sudo cp -a "$d/tree/." "staging/$pkg/"
           done
-          # 4) kernel.json：A6 要求 boot 镜像 sha 与实际写入 boot 分区的一致
           sudo mkdir -p staging/caihong-kernel/usr/share/caihong
           BOOT_SHA=$(sha256sum dist/caihong-boot-linux.img | cut -d' ' -f1)
           KREL=$(cat packaging/caihong-kernel/VERSION)
@@ -176,7 +156,6 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" staging
           sudo umount /mnt/root
           rm -f rootfs.raw
-          echo "--- staging 体积 ---"
           du -sh staging/* | sort -h | tail -8
 
       - name: 出 deb（4 路并行）
@@ -198,10 +177,9 @@ jobs:
               fi
             fi
             sed -i "s|^Version:.*|Version: $ver|" "$st/DEBIAN/control"
-            # conffiles：/etc 下的普通文件自动登记（软链不算）
             if [ -d "$st/etc" ]; then
-              ( cd "$st" && find etc -type f | sed 's|^|/|' | sort > /tmp/cf.$pkg )
-              if [ -s "/tmp/cf.$pkg" ]; then mv "/tmp/cf.$pkg" "$st/DEBIAN/conffiles"; fi
+              ( cd "$st" && find etc -type f | sed 's|^|/|' | sort > "/tmp/cf.$pkg" )
+              [ -s "/tmp/cf.$pkg" ] && mv "/tmp/cf.$pkg" "$st/DEBIAN/conffiles"
             fi
             chmod 0755 "$st/DEBIAN"
             chmod 0644 "$st/DEBIAN/control"
@@ -210,7 +188,7 @@ jobs:
               [ -f "$st/DEBIAN/$f" ] && chmod 0755 "$st/DEBIAN/$f"
             done
             arch=$(awk -F': ' '/^Architecture:/{print $2}' "$st/DEBIAN/control")
-            dpkg-deb --root-owner-group -Zxz --build "$st" "dist/${pkg}_${ver}_${arch}.deb" >/dev/null
+            dpkg-deb --root-owner-group -Zzstd -z9 --build "$st" "dist/${pkg}_${ver}_${arch}.deb" >/dev/null
             echo "ok ${pkg} ${ver} ${arch} $(du -h "dist/${pkg}_${ver}_${arch}.deb" | cut -f1)"
           }
           export -f build_one
@@ -222,21 +200,22 @@ jobs:
         run: |
           set -e
           printf "%-26s %-36s %6s %8s\n" 包 版本 文件数 大小
-          fail=0
           for f in $(ls dist/*.deb | sort); do
-            p=$(dpkg-deb -f "$f" Package)
-            printf "%-26s %-36s %6s %8s\n" "$p" "$(dpkg-deb -f "$f" Version)" \
+            printf "%-26s %-36s %6s %8s\n" "$(dpkg-deb -f "$f" Package)" "$(dpkg-deb -f "$f" Version)" \
               "$(dpkg-deb -c "$f" | grep -c '^-' || true)" "$(du -h "$f" | cut -f1)"
           done
+          fail=0
           nb=$(ls -1 dist/*.deb | wc -l)
           [ "$nb" -ge 15 ] || { echo "::error::包数不对：$nb < 15"; fail=1; }
           ksz=$(stat -c%s dist/caihong-kernel_*.deb 2>/dev/null || echo 0)
           psz=$(stat -c%s dist/caihong-platform_*.deb 2>/dev/null || echo 0)
-          [ "$ksz" -gt 50000000 ] || { echo "::error::caihong-kernel 只有 $ksz 字节，模块没抓进来（空壳）"; fail=1; }
-          [ "$psz" -gt 1000000 ]  || { echo "::error::caihong-platform 只有 $psz 字节，像空壳"; fail=1; }
+          isz=$(stat -c%s dist/caihong-im_*.deb 2>/dev/null || echo 0)
+          [ "$ksz" -gt 50000000 ] || { echo "::error::kernel 只有 $ksz 字节，模块没抓到"; fail=1; }
+          [ "$psz" -gt 1000000 ]  || { echo "::error::platform 只有 $psz 字节，像空壳"; fail=1; }
+          [ "$isz" -lt 60000000 ] || { echo "::error::im 有 $isz 字节，tar 递归没关（--no-recursion）"; fail=1; }
           tot=$(du -sb dist | cut -f1)
           echo "dist 合计 $((tot / 1048576)) MiB"
-          [ "$tot" -gt 200000000 ] || { echo "::error::dist 合计不足 200 MiB，明显没抓到镜像内容"; fail=1; }
+          [ "$tot" -gt 200000000 ] || { echo "::error::dist 不足 200 MiB"; fail=1; }
           exit $fail
 
       - name: 建 apt 树 + 签名
@@ -260,8 +239,8 @@ jobs:
               release "dists/$SUITE" > "dists/$SUITE/Release" )
           ( cd "$ROOT/dists/$SUITE" && gpg --batch --yes --local-user "$FPR" \
               --clearsign -o InRelease Release )
-          echo "--- Release ---"; head -10 "$ROOT/dists/$SUITE/Release"
-          echo "--- 验签 ---"; gpg --verify "$ROOT/dists/$SUITE/InRelease"
+          head -10 "$ROOT/dists/$SUITE/Release"
+          gpg --verify "$ROOT/dists/$SUITE/InRelease"
           tar --zstd -cf "caihong-apt-repo-$VERSION.tar.zst" -C "$ROOT" .
           ls -lh "caihong-apt-repo-$VERSION.tar.zst"
           ( cd dist && sha256sum *.deb > ../SHA256SUMS.debs )
@@ -283,7 +262,6 @@ jobs:
             echo "## 设备端使用"
             echo
             echo '```sh'
-            echo "# 1) 下载整仓并解包成本地源（走代理时在 URL 前拼 https://gh-proxy.org/）"
             echo "curl -L -C - -O https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/caihong-apt-repo-$VERSION.tar.zst"
             echo "sudo mkdir -p /opt/caihong/repo && sudo tar --zstd -xf caihong-apt-repo-$VERSION.tar.zst -C /opt/caihong/repo"
             echo "sudo caihong-apt-setup local && sudo apt update && sudo apt full-upgrade"
@@ -315,4 +293,3 @@ jobs:
           git add -A
           git commit -q -m "apt repo $VERSION"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/$GITHUB_REPOSITORY.git" stable
-          echo "stable 分支已更新"
