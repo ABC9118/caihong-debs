@@ -1,0 +1,264 @@
+name: build-debs
+
+# 出包 + 建签名 APT 仓库 + 发 Release（本仓唯一的发布入口）
+#
+# 输入：镜像仓的一个 release tag（参考镜像 + 同 tag 的 boot 镜像）
+# 输出（都挂在 Release apt-<version> 下）：
+#   - 14 个 *.deb
+#   - caihong-apt-repo-<version>.tar.zst   完整 apt 树，设备端解包成本地 file:// 源
+#   - SHA256SUMS
+# 另外把同一份 apt 树 force-push 到 stable 分支，供 raw+代理 的在线源使用。
+#
+# 版本规则：不填 version 时按 0.YYYYMMDD.N 自动生成，N = 当天已有 apt-* tag 数 + 1。
+# 内核包例外：Version 取 packaging/caihong-kernel/VERSION，并规范成
+#   7.3.0-g65fe223c56b8-dirty  ->  7.3.0+git65fe223.YYYYMMDD.N
+# （只换 Version 字段，/lib/modules 目录名与 vermagic 都不动。）
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: '镜像仓 ABC9118/OnePlus-Pad-Pro-DualBoot 的 release tag'
+        required: true
+      version:
+        description: '包版本（留空自动 0.YYYYMMDD.N）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-debs
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: ABC9118/OnePlus-Pad-Pro-DualBoot
+  SUITE: stable
+  CODENAME: resolute
+  ORIGIN: caihong
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 依赖
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            zstd android-sdk-libsparse-utils dpkg-dev apt-utils gnupg
+          df -h / | tail -1
+
+      - name: 导入签名私钥
+        env:
+          KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          set -e
+          if [ -z "${KEY:-}" ]; then
+            echo "::error::仓库 secret APT_GPG_PRIVATE_KEY 没配置，无法签名"; exit 1
+          fi
+          printf '%s' "$KEY" | gpg --batch --import
+          gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}' > /tmp/fpr
+          echo "签名指纹: $(cat /tmp/fpr)"
+          echo "FPR=$(cat /tmp/fpr)" >> "$GITHUB_ENV"
+
+      - name: 解析版本
+        env:
+          IN_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          if [ -n "${IN_VERSION:-}" ]; then
+            V="$IN_VERSION"
+          else
+            D="$(date -u +%Y%m%d)"
+            N=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+                  --json tagName --jq "[.[].tagName | select(startswith(\"apt-0.$D.\"))] | length" 2>/dev/null || echo 0)
+            V="0.$D.$((N + 1))"
+          fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          echo "包版本 $V"
+
+      - name: 取参考镜像 + boot 镜像
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.image_tag }}
+        run: |
+          set -e
+          mkdir -p dl dist
+          gh release download "$TAG" --repo "$IMAGE_REPO" \
+            --pattern 'caihong-ubuntu26-rootfs.ext4.sparse.img.zst.part-*' --dir dl
+          cat dl/*.part-* | zstd -dcq -T0 > rootfs.sparse.img
+          rm -rf dl
+          simg2img rootfs.sparse.img rootfs.raw
+          rm -f rootfs.sparse.img
+          gh release download "$TAG" --repo "$IMAGE_REPO" \
+            --pattern 'caihong-boot-linux.img' --dir dist
+          test -s dist/caihong-boot-linux.img
+          ls -lh rootfs.raw dist/caihong-boot-linux.img
+
+      - name: 挂载 + 算清单
+        run: |
+          set -e
+          sudo mkdir -p /mnt/root
+          sudo mount -o loop,ro rootfs.raw /mnt/root
+          python3 tools/classify_files.py /mnt/root > manifest.tsv
+          awk -F'\t' '$1=="-" && $3 !~ /^l:\/etc\/alternatives\// {print $2}' manifest.tsv | sort > cand.txt
+          PAT="$(grep -v '^#' tools/classify-exclude.txt | grep -v '^$' | paste -sd'|' -)"
+          grep -vE "$PAT" cand.txt > unowned-real.txt || true
+          grep -vxF -f <(grep -v '^#' tools/classify-image-stage.txt | grep -v '^$') \
+            unowned-real.txt > unowned-ours.txt || true
+          echo "要打包的文件: $(wc -l < unowned-ours.txt)"
+          python3 tools/split_lists.py unowned-ours.txt
+
+      - name: 组装 staging
+        run: |
+          set -e
+          sudo python3 tools/make_tree.py /mnt/root staging
+          sudo umount /mnt/root
+          sudo chown -R "$(id -u):$(id -g)" staging
+          rm -f rootfs.raw
+          # kernel.json：A6 要求「启动镜像 SHA256 与 boot 分区实际内容一致」，
+          # 值就取这次同 tag 下下来的 boot 镜像，装进 kernel 包。
+          sudo mkdir -p staging/caihong-kernel/usr/share/caihong
+          BOOT_SHA=$(sha256sum dist/caihong-boot-linux.img | cut -d' ' -f1)
+          KREL=$(cat packaging/caihong-kernel/VERSION)
+          sudo tee staging/caihong-kernel/usr/share/caihong/kernel.json >/dev/null <<EOF
+          {
+            "release": "$KREL",
+            "image_tag": "${{ inputs.image_tag }}",
+            "boot_img": "caihong-boot-linux.img",
+            "boot_img_sha256": "$BOOT_SHA",
+            "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cat staging/caihong-kernel/usr/share/caihong/kernel.json
+
+      - name: 出 deb（4 路并行）
+        run: |
+          set -e
+          build_one() {
+            pkg=$(basename "$1")
+            [ -f "$1/DEBIAN/control" ] || return 0
+            st="staging/$pkg"
+            ver="$VERSION"
+            if [ -f "$1/VERSION" ]; then
+              raw="$(cat "$1/VERSION")"
+              # 7.3.0-g65fe223c56b8-dirty -> 7.3.0+git65fe223.<日期>.<N>
+              if printf '%s' "$raw" | grep -qE '^[0-9][0-9.]*-g[0-9a-f]+'; then
+                base="$(printf '%s' "$raw" | sed -E 's/^([0-9][0-9.]*)-g([0-9a-f]{7})[0-9a-f]*-dirty$/\1/')"
+                sha="$(printf '%s' "$raw" | sed -E 's/^[0-9][0-9.]*-g([0-9a-f]{7})[0-9a-f]*-dirty$/\1/')"
+                ver="${base}+git${sha}.${VERSION#0.}"
+              else
+                ver="$raw"
+              fi
+            fi
+            sed -i "s|^Version:.*|Version: $ver|" "$st/DEBIAN/control"
+            chmod 0755 "$st/DEBIAN"
+            chmod 0644 "$st/DEBIAN/control"
+            [ -f "$st/DEBIAN/conffiles" ] && chmod 0644 "$st/DEBIAN/conffiles"
+            for f in preinst postinst prerm postrm; do
+              [ -f "$st/DEBIAN/$f" ] && chmod 0755 "$st/DEBIAN/$f"
+            done
+            arch=$(awk -F': ' '/^Architecture:/{print $2}' "$st/DEBIAN/control")
+            dpkg-deb --root-owner-group -Zxz --build "$st" "dist/${pkg}_${ver}_${arch}.deb" >/dev/null
+            echo "ok ${pkg} $ver $arch"
+          }
+          export -f build_one
+          export VERSION
+          ls -d packaging/*/ | xargs -P 4 -I{} bash -c 'build_one "$@"' _ {}
+          ls -1 dist/*.deb | wc -l
+
+      - name: 校验
+        run: |
+          set -e
+          printf "%-26s %-34s %6s %7s\n" 包 版本 文件数 大小
+          for f in $(ls dist/*.deb | sort); do
+            printf "%-26s %-34s %6s %7s\n" \
+              "$(dpkg-deb -f "$f" Package)" "$(dpkg-deb -f "$f" Version)" \
+              "$(dpkg-deb -c "$f" | grep -c '^-' || true)" "$(du -h "$f" | cut -f1)"
+          done
+          test "$(ls -1 dist/*.deb | wc -l)" -ge 14 || { echo "::error::包不足 14 个"; exit 1; }
+
+      - name: 建 apt 树 + 签名
+        run: |
+          set -e
+          ROOT=aptrepo
+          rm -rf "$ROOT"; mkdir -p "$ROOT/pool/main" "$ROOT/dists/$SUITE/main/binary-arm64"
+          cp dist/*.deb "$ROOT/pool/main/"
+          ( cd "$ROOT" && dpkg-scanpackages --multiversion pool /dev/null \
+              | gzip -9c > "dists/$SUITE/main/binary-arm64/Packages.gz" )
+          ( cd "$ROOT" && dpkg-scanpackages --multiversion pool /dev/null \
+              > "dists/$SUITE/main/binary-arm64/Packages" )
+          ( cd "$ROOT" && apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="$ORIGIN" \
+              -o APT::FTPArchive::Release::Label="$ORIGIN" \
+              -o APT::FTPArchive::Release::Suite="$SUITE" \
+              -o APT::FTPArchive::Release::Codename="$CODENAME" \
+              -o APT::FTPArchive::Release::Architectures=arm64 \
+              -o APT::FTPArchive::Release::Components=main \
+              release "dists/$SUITE" > "dists/$SUITE/Release" )
+          ( cd "$ROOT/dists/$SUITE" && gpg --batch --yes --local-user "$FPR" \
+              --clearsign -o InRelease Release )
+          echo "--- Release ---"; head -12 "$ROOT/dists/$SUITE/Release"
+          echo "--- 验签 ---"; gpg --verify "$ROOT/dists/$SUITE/InRelease" || exit 1
+          tar --zstd -cf "caihong-apt-repo-$VERSION.tar.zst" -C "$ROOT" .
+          ls -lh "caihong-apt-repo-$VERSION.tar.zst"
+          ( cd dist && sha256sum *.deb > /tmp/debs.sha )
+          cp /tmp/debs.sha SHA256SUMS.debs
+
+      - name: 发 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="apt-$VERSION"
+          ASSETS=(dist/*.deb "caihong-apt-repo-$VERSION.tar.zst" SHA256SUMS.debs)
+          {
+            echo "# caihong 设备包 $VERSION"
+            echo
+            echo "- 来源镜像：\`${{ inputs.image_tag }}\`"
+            echo "- 构建：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- 签名指纹：\`$FPR\`"
+            echo
+            echo "## 设备端使用"
+            echo
+            echo '```sh'
+            echo "# 1) 下载整仓并解包成本地源（走代理时把 URL 前面拼 https://gh-proxy.org/）"
+            echo "curl -L -C - -O https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/caihong-apt-repo-$VERSION.tar.zst"
+            echo "sudo mkdir -p /opt/caihong && sudo tar --zstd -xf caihong-apt-repo-$VERSION.tar.zst -C /opt/caihong/repo"
+            echo "sudo apt update && sudo apt full-upgrade"
+            echo '```'
+            echo
+            echo "## 校验"
+            echo
+            echo '```'
+            cat SHA256SUMS.debs
+            echo '```'
+          } > NOTES.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "caihong debs $VERSION" --notes-file NOTES.md
+          fi
+
+      - name: 推送 stable 分支（在线源用）
+        run: |
+          set -e
+          W=/tmp/stable
+          rm -rf "$W"; mkdir -p "$W"
+          cp -a aptrepo/. "$W/"
+          cd "$W"
+          git init -q -b stable
+          git config user.name  "caihong-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "apt repo $VERSION"
+          # 孤儿提交 + force：分支只保留最新一版，避免仓库历史被 90 MB 的 deb 撑爆
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/$GITHUB_REPOSITORY.git" stable
+          echo "stable 分支已更新"
