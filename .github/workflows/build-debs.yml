@@ -158,6 +158,27 @@ jobs:
           rm -f rootfs.raw
           du -sh staging/* | sort -h | tail -8
 
+      - name: 交叉编译 caihong-slotctl 并注入 caihong-boot
+        run: |
+          set -e
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          rm -rf /tmp/slotctl-src
+          # 源码仍在 image 仓 android_switcher 下（Android JNI 与 Linux CLI 共用），
+          # 这里只取编译所需的 4 个 C 文件；bootctrl_impl.c 依赖 <sys/system_properties.h>，
+          # 是 Android HAL 层，Linux 侧不需要，别编进来。
+          git clone --depth=1 -b feat/deb-packaging \
+            https://github.com/ABC9118/OnePlus-Pad-Pro-DualBoot.git /tmp/slotctl-src
+          cd /tmp/slotctl-src/android_switcher/app/src/main/cpp
+          aarch64-linux-gnu-gcc -O2 -static -Wall \
+            -Wl,--wrap=gpt_utils_set_xbl_boot_partition \
+            -o /tmp/caihong-slotctl \
+            caihong_slotctl.c gpt-utils.c crc32.c ufs-bsg.c -I.
+          file /tmp/caihong-slotctl
+          mkdir -p "$GITHUB_WORKSPACE/staging/caihong-boot/usr/local/bin"
+          cp /tmp/caihong-slotctl "$GITHUB_WORKSPACE/staging/caihong-boot/usr/local/bin/caihong-slotctl"
+          chmod 0755 "$GITHUB_WORKSPACE/staging/caihong-boot/usr/local/bin/caihong-slotctl"
+          ls -lh "$GITHUB_WORKSPACE/staging/caihong-boot/usr/local/bin/caihong-slotctl"
+
       - name: 出 deb（4 路并行）
         run: |
           set -e
@@ -213,9 +234,9 @@ jobs:
           [ "$ksz" -gt 50000000 ] || { echo "::error::kernel 只有 $ksz 字节，模块没抓到"; fail=1; }
           [ "$psz" -gt 1000000 ]  || { echo "::error::platform 只有 $psz 字节，像空壳"; fail=1; }
           [ "$isz" -lt 60000000 ] || { echo "::error::im 有 $isz 字节，tar 递归没关（--no-recursion）"; fail=1; }
-          tot=$(du -sb dist | cut -f1)
-          echo "dist 合计 $((tot / 1048576)) MiB"
-          [ "$tot" -gt 200000000 ] || { echo "::error::dist 不足 200 MiB"; fail=1; }
+          tot=$(du -cb dist/*.deb | tail -1 | cut -f1)
+          echo "deb 合计 $((tot / 1048576)) MiB（不含 boot 镜像）"
+          [ "$tot" -gt 150000000 ] || { echo "::error::deb 合计不足 150 MiB，明显没抓到镜像内容"; fail=1; }
           exit $fail
 
       - name: 建 apt 树 + 签名
