@@ -1,0 +1,51 @@
+name: bootstrap-migrate
+
+# 一次性迁移：把 OnePlus-Pad-Pro-DualBoot 里的 packaging/ 与出包工具搬到这里。
+# 为什么用 CI 搬而不是手工搬：packaging/ 有 33 个嵌套文件（13 个包 × DEBIAN + tree），
+# 手工拖拽保不住目录层级，还容易漏 conffiles / prerm 这类权限敏感文件。
+# 迁移完可以把这个 workflow 删掉。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/bootstrap-migrate.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  migrate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取镜像仓的 packaging
+        uses: actions/checkout@v4
+        with:
+          repository: ABC9118/OnePlus-Pad-Pro-DualBoot
+          ref: feat/deb-packaging
+          path: _a
+
+      - name: 复制（保留权限位）
+        run: |
+          set -e
+          mkdir -p packaging tools
+          cp -a _a/packaging/. packaging/
+          for f in classify_files.py split_lists.py make_tree.py classify-exclude.txt classify-image-stage.txt; do
+            cp -a "_a/tools/$f" tools/
+          done
+          rm -rf _a
+          echo "文件数: $(find packaging tools -type f | wc -l)"
+          find packaging tools -type f | sort
+
+      - name: 提交
+        run: |
+          set -e
+          git config user.name  "caihong-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A packaging tools
+          if git diff --cached --quiet; then echo "没有变化"; exit 0; fi
+          git commit -m "chore: migrate packaging/ + deb tools from OnePlus-Pad-Pro-DualBoot"
+          git push
