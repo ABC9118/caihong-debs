@@ -119,7 +119,8 @@ jobs:
           sudo mount -o loop,ro rootfs.raw /mnt/root
           echo "已装 caihong 包："
           ls /mnt/root/var/lib/dpkg/info/ | grep -c '^caihong-' || true
-          du -sh /mnt/root
+          # 镜像里有 0700 root 目录，du 必须 sudo，否则权限错误让 set -e 挂掉
+          sudo du -sh /mnt/root
 
       - name: 组装 staging（按 dpkg 归属抓文件）
         run: |
