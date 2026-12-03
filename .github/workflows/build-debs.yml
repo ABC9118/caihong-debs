@@ -126,7 +126,7 @@ jobs:
               echo "$pkg: 镜像里没装，只出 tree 内容"
               continue
             fi
-            awk 'sub(/^\\//,"")' "$lst" > "/tmp/l.$pkg"
+            sed 's|^/||' "$lst" > "/tmp/l.$pkg"
             n=$(wc -l < "/tmp/l.$pkg")
             sudo mkdir -p "staging/$pkg"
             if ! sudo tar -C "$ROOT" --no-recursion -cf - -T "/tmp/l.$pkg" 2>/dev/null \
