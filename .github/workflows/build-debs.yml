@@ -161,7 +161,18 @@ jobs:
       - name: 交叉编译 caihong-slotctl 并注入 caihong-boot
         run: |
           set -e
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          echo "== 工具链 =="
+          command -v aarch64-linux-gnu-gcc
+          aarch64-linux-gnu-gcc -v 2>&1 | tail -3
+          SYSROOT="$(aarch64-linux-gnu-gcc -print-sysroot 2>/dev/null || true)"
+          case "$SYSROOT" in ""|"/") SYSROOT=/usr/aarch64-linux-gnu ;; esac
+          echo "sysroot=$SYSROOT"
+          ls -l "$SYSROOT/include/bits/wordsize.h"
+          echo "== 头文件搜索路径 =="
+          echo | aarch64-linux-gnu-gcc -E -Wp,-v - 2>&1 | sed -n '/#include <...> search starts here/,/End of search list/p'
           rm -rf /tmp/slotctl-src
           # 源码仍在 image 仓 android_switcher 下（Android JNI 与 Linux CLI 共用），
           # 这里只取编译所需的 4 个 C 文件；bootctrl_impl.c 依赖 <sys/system_properties.h>，
@@ -169,7 +180,11 @@ jobs:
           git clone --depth=1 -b feat/deb-packaging \
             https://github.com/ABC9118/OnePlus-Pad-Pro-DualBoot.git /tmp/slotctl-src
           cd /tmp/slotctl-src/android_switcher/app/src/main/cpp
-          aarch64-linux-gnu-gcc -O2 -static -Wall \
+          aarch64-linux-gnu-gcc -O2 -static \
+            --sysroot="$SYSROOT" \
+            -isystem "$SYSROOT/include" \
+            -isystem "$SYSROOT/usr/include" \
+            -Wall \
             -Wl,--wrap=gpt_utils_set_xbl_boot_partition \
             -o /tmp/caihong-slotctl \
             caihong_slotctl.c gpt-utils.c crc32.c ufs-bsg.c -I.
