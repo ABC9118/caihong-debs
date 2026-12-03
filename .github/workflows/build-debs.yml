@@ -134,7 +134,8 @@ jobs:
             sudo cp -a "$d/DEBIAN" "staging/$pkg/"
             if [ -d "$d/tree" ]; then sudo cp -a "$d/tree/." "staging/$pkg/"; fi
           done
-          # 2) 按镜像里已安装的文件清单抓真实文件
+          # 2) 按镜像里已安装的文件清单抓真实文件（用 tar 管道，一次进程拷完一个包）
+          df -h / | tail -1
           for d in packaging/*/; do
             pkg=$(basename "$d")
             [ -f "$d/DEBIAN/control" ] || continue
@@ -143,16 +144,14 @@ jobs:
               echo "$pkg: 镜像里没装，只出 tree 内容"
               continue
             fi
-            n=0
-            while IFS= read -r p; do
-              case "$p" in /*) ;; *) continue ;; esac
-              src="$ROOT$p"
-              if [ ! -e "$src" ] && [ ! -L "$src" ]; then continue; fi
-              dst="staging/$pkg$p"
-              sudo mkdir -p "$(dirname "$dst")"
-              sudo cp -a "$src" "$dst" 2>/dev/null || true
-              n=$((n + 1))
-            done < "$lst"
+            awk 'sub(/^\//,"")' "$lst" > "/tmp/l.$pkg"
+            n=$(wc -l < "/tmp/l.$pkg")
+            sudo mkdir -p "staging/$pkg"
+            if ! sudo tar -C "$ROOT" -cf - -T "/tmp/l.$pkg" 2>/dev/null \
+                 | sudo tar -C "staging/$pkg" -xpf - 2>/dev/null; then
+              echo "::error::$pkg 从镜像抽文件失败"
+              exit 1
+            fi
             echo "$pkg <- $n 个路径"
           done
           # 3) tree 再盖一次，保证手写文件不会被镜像里的旧版本顶掉
