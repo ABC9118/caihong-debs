@@ -1,0 +1,11 @@
+Package: caihong-audio
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: sound
+Priority: optional
+Depends: alsa-ucm-conf, pipewire, wireplumber
+Description: caihong ALSA UCM and speaker routing
+ UCM2 profile for Qualcomm sm8650 on this device, plus the routing helper
+ that switches between the four speakers, headphones and the pogo dock.

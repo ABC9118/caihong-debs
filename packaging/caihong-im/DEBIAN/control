@@ -1,0 +1,12 @@
+Package: caihong-im
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: utils
+Priority: optional
+Depends: python3, libinput-tools
+Description: input method and stylus button helpers for caihong
+ Hardware-keyboard detection extracted from the KDE-only script, the stylus
+ barrel-button mapping, and the pogo keyboard cleanup helper. Shared by both
+ desktops.

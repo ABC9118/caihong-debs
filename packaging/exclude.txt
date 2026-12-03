@@ -1,0 +1,17 @@
+# 不进任何设备包的路径：Ubuntu 自带的系统级配置
+#
+# 为什么要有这份：P0 的分类只回答“这个文件不属于任何 apt 包”，不回答“它该由谁管”。
+# 镜像脚本改写过的系统文件（apt 源、sudoers、profile.d、systemd 的 canonical 软链）
+# 虽然无主，但它们是发行版的地盘；塞进 caihong-platform 会在 dpkg 层面覆盖系统文件，
+# 而且每次装包都覆盖用户改过的源。这些应该由镜像脚本或独立的 caihong-apt-sources 管。
+#
+# 格式：前缀<TAB>必须包含的子串（留空=该前缀全丢）
+
+/etc/apt/
+/etc/X11/
+/etc/apparmor.d/local/
+/etc/profile.d/
+/etc/sudoers.d/
+
+# systemd 的目录要留着 caihong 自己的单元，只丢发行版的 softlink（default.target 等）
+/etc/systemd/	caihong

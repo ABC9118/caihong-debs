@@ -1,0 +1,12 @@
+Package: caihong-sensors
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: misc
+Priority: optional
+Depends: libc6, iio-sensor-proxy
+Description: caihong SSC sensor stack and calibration data
+ SLPI/SSC userspace (hexagonrpcd, libssc) plus the sensor registry and
+ calibration blobs under /var/lib/caihong-ssc. Without these the device has
+ no accelerometer, gyroscope or ambient light.

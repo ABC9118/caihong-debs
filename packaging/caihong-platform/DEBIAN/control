@@ -1,0 +1,24 @@
+Package: caihong-platform
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: admin
+Priority: optional
+Depends: systemd, udev, kmod, e2fsprogs, network-manager, bluez,
+ alsa-ucm-conf, iio-sensor-proxy, python3, polkitd, zstd, dosfstools
+Replaces: bluez, alsa-ucm-conf
+Recommends: openssh-server, tuned
+Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
+ Udev rules, systemd units, CLI helpers and system configuration for the
+ OnePlus Pad Pro (OPD2404 / SM8650). Contains nothing that depends on a
+ specific desktop: safe to install alongside KDE Plasma or GNOME.
+ .
+ Also ships two device-specific overrides of distro conffiles: bluez's
+ /etc/bluetooth/main.conf and alsa-ucm-conf's SM8650-MTP.conf (Replaces:
+ takes them over per Debian policy 7.6.1). See packaging/overrides.tsv.
+ .
+ The power knob ships as a tuned profile (/etc/tuned/profiles/caihong),
+ but tuned itself is only a Recommends: plasma-desktop may pull
+ power-profiles-daemon, and hard-conflicting with it would make this
+ package uninstallable on a stock desktop image.

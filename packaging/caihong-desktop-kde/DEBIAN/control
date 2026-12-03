@@ -1,0 +1,10 @@
+Package: caihong-desktop-kde
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: metapackages
+Priority: optional
+Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-kde
+Description: caihong desktop metapackage (KDE Plasma)
+ Pulls in device support plus the KDE desktop integration.

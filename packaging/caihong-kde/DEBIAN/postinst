@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+configure)
+    # KDE 代价：全局禁挂起（平板上合盖/休眠会花屏）。GNOME 包不会带这条。
+    systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
+    systemctl --system daemon-reload || true
+    ;;
+esac
+exit 0

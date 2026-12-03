@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+REL="7.3.0-g65fe223c56b8-dirty"
+
+case "$1" in
+configure)
+    depmod -a "$REL" || true
+    ;;
+remove|upgrade|deconfigure)
+    depmod -a || true
+    ;;
+esac
+exit 0

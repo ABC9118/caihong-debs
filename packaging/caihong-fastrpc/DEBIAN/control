@@ -1,0 +1,11 @@
+Package: caihong-fastrpc
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: libs
+Priority: optional
+Depends: libc6
+Description: Qualcomm FastRPC and QNN HTP runtime for caihong
+ libcdsprpc plus the signed DSP skels used by the NPU. Not required for
+ basic desktop use; needed by camera post-processing and NPU workloads.

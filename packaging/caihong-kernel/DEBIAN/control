@@ -1,0 +1,13 @@
+Package: caihong-kernel
+Version: 7.3.0-g65fe223c56b8-dirty
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: kernel
+Priority: optional
+Depends: kmod
+Conflicts: linux-image-generic, linux-image-virtual, linux-image-unsigned-generic
+Description: caihong kernel modules and firmware (prebuilt, vermagic pinned)
+ Kernel modules and Qualcomm firmware taken from the working caihong Linux image.
+ The vermagic is pinned to 7.3.0-g65fe223c56b8-dirty so the modules match the
+ boot image flashed by fastboot. This package never touches the boot partition.

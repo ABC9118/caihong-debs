@@ -1,0 +1,11 @@
+Package: caihong-vaapi
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: libs
+Priority: optional
+Depends: libc6, libva2
+Description: Iris VA-API driver for caihong (SM8650)
+ Prebuilt qcom_drv_video.so so hardware video decode works in Firefox,
+ Chromium and mpv without recompiling mesa.

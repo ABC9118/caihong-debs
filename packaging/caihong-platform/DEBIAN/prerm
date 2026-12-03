@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+UNITS="caihong-adbd caihong-audio-route caihong-autocharge caihong-backlight-default \
+ caihong-bluetooth-autostart caihong-boot-mark caihong-charge caihong-grow-rootfs \
+ caihong-hardware-mac caihong-keyboard caihong-mark-boot-successful caihong-pen-button \
+ caihong-wifi-regdom caihong-backlight-restore caihong-clean-pogo-kde \
+ caihong-fix-kwin-brightness caihong-display-input"
+
+case "$1" in
+remove|upgrade|deconfigure)
+    for u in $UNITS; do
+        systemctl stop "$u" >/dev/null 2>&1 || true
+        systemctl disable "$u" >/dev/null 2>&1 || true
+    done
+    systemctl --system daemon-reload || true
+    ;;
+esac
+exit 0

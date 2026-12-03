@@ -1,0 +1,11 @@
+Package: caihong-kde
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: kde
+Priority: optional
+Depends: caihong-platform, plasma-desktop, sddm
+Description: KDE Plasma defaults for caihong
+ SDDM config, kwinrc / KScreen / powerdevil defaults, virtual keyboard wiring
+ and the first-login service that re-applies them for new users.

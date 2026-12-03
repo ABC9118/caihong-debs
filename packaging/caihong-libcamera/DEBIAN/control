@@ -1,0 +1,12 @@
+Package: caihong-libcamera
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: libs
+Priority: optional
+Depends: libc6, libgstreamer1.0-0
+Description: prebuilt libcamera for caihong cameras
+ libcamera 0.7 with the Qualcomm camss pipeline, the gstreamer element and
+ qcam. Built against the same ABI as the shipped image; do not mix with the
+ distro libcamera packages.

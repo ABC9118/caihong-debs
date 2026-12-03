@@ -1,0 +1,31 @@
+# 由 dpkg 维护脚本 / 运行时生成、或者根本不是“我们的文件”的路径（ERE，一行一条）
+# 这些路径不会出现在任何包的白名单里，也不应该进 deb。
+
+# 字节码缓存（开机/装包时生成）
+(__pycache__/|\.pyc$)
+# update-mime-database 生成
+^/usr/share/mime/
+# update-ca-certificates 生成
+^/etc/ssl/certs/
+# gtk-update-icon-cache 生成
+icon-theme\.cache$
+# systemd / pam / ucf 等运行时状态
+^/var/lib/(systemd|pam|ucf|xml-core|sgml-base|emacsen-common|shells\.state|dbus|xkb|python)/
+# apt / debconf 缓存
+^/var/cache/
+# update-alternatives
+^/etc/alternatives/
+# systemctl enable 生成的软链
+\.wants/
+# 构建污染：CI runner 的用户目录泄漏进了镜像
+^/home/runner/
+# update-rc.d 生成的 SysV 启动链接
+^/etc/rc[0-9S]\.d/
+# console-setup 生成
+^/etc/console-setup/
+# 设备唯一的 SSH 主机密钥，不能固化进包
+^/etc/ssh/ssh_host_
+# 编译残留（头文件），不进运行时镜像
+^/usr/include/
+# alternatives 在 /usr/bin 下的入口软链（真文件是 *.ws / 包内名字）
+^/usr/bin/(awk|editor|ex|man|nawk|pager|pico|rview|vi|view|which|sudo|open|gnome-www-browser|x-terminal-emulator|x-window-manager|x-www-browser|lzcat|lzcmp|lzdiff|lzegrep|lzfgrep|lzgrep|lzless|lzma|lzmore|unlzma)$

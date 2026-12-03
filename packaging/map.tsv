@@ -1,0 +1,56 @@
+# 包归属映射（P0，最长前缀优先，未命中归 caihong-platform）
+
+caihong-kernel	/usr/lib/modules
+caihong-kernel	/lib/modules
+caihong-kernel	/usr/lib/firmware
+caihong-kernel	/lib/firmware
+caihong-kernel	/usr/share/caihong/kernel.json
+
+caihong-sensors	/var/lib/caihong-ssc
+caihong-sensors	/usr/local/lib/caihong-ssc
+caihong-sensors	/usr/local/libexec/caihong-ssc
+caihong-sensors	/usr/lib/libssc
+
+caihong-fastrpc	/usr/lib/libcdsprpc
+caihong-fastrpc	/usr/lib/aarch64-linux-gnu/libcdsprpc
+caihong-fastrpc	/usr/lib/dsp
+caihong-fastrpc	/usr/share/caihong-npu
+caihong-fastrpc	/usr/lib/caihong-npu
+caihong-fastrpc	/usr/local/libexec/caihong-npu
+
+caihong-audio	/usr/share/alsa
+caihong-audio	/usr/local/bin/caihong-audio-route
+caihong-audio	/usr/lib/tmpfiles.d/caihong-alsa.conf
+caihong-audio	/etc/wireplumber
+
+caihong-vaapi	/usr/lib/dri
+caihong-vaapi	/usr/lib/aarch64-linux-gnu/dri
+caihong-vaapi	/usr/share/caihong/vaapi-build-info
+
+caihong-libcamera	/usr/lib/libcamera
+caihong-libcamera	/usr/lib/aarch64-linux-gnu/libcamera
+caihong-libcamera	/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibcamera.so
+caihong-libcamera	/usr/lib/aarch64-linux-gnu/pkgconfig/libcamera
+caihong-libcamera	/usr/share/libcamera
+caihong-libcamera	/usr/libexec/libcamera
+caihong-libcamera	/usr/bin/qcam
+caihong-libcamera	/usr/share/caihong/libcamera-build-info
+
+caihong-tools-qt	/usr/local/bin/caihong-charge-panel
+caihong-tools-qt	/usr/local/bin/caihong-flashlight-gui
+caihong-tools-qt	/usr/local/bin/caihong-control-center
+caihong-tools-qt	/usr/share/applications/caihong-
+
+caihong-kde	/etc/sddm.conf.d
+caihong-kde	/etc/xdg/kwalletrc
+caihong-kde	/etc/xdg/plasma-nm
+caihong-kde	/etc/xdg/powerdevilrc
+caihong-kde	/etc/xdg/bluedevilglobalrc
+caihong-kde	/usr/lib/aarch64-linux-gnu/qt6/plugins/powerdevil
+caihong-kde	/etc/skel/.config
+caihong-kde	/usr/share/plasma
+
+caihong-im	/usr/local/bin/caihong-im-auto
+caihong-im	/usr/local/bin/caihong-pen-rightclick.py
+caihong-im	/usr/local/sbin/caihong-clean-pogo-kde
+caihong-im	/etc/xdg/fcitx5

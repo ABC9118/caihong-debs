@@ -1,0 +1,6 @@
+# 线上镜像里被改写过的 apt 包文件（dpkg -V + 软链替换补扫）
+# 格式：路径<TAB>所属包<TAB>处理方式
+/etc/bluetooth/main.conf	bluez	收进 caihong-platform（Replaces: bluez）
+/usr/share/alsa/ucm2/conf.d/sm8650/SM8650-MTP.conf	alsa-ucm-conf	收进 caihong-platform（Replaces: alsa-ucm-conf）
+/usr/bin/powerprofilesctl	power-profiles-daemon	不保留（自编 PPD 已按决定废弃）
+/usr/libexec/power-profiles-daemon	power-profiles-daemon	不保留（同上）

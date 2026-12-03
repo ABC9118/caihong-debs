@@ -1,0 +1,34 @@
+#!/bin/sh
+set -e
+
+UNITS="caihong-adbd caihong-audio-route caihong-autocharge caihong-backlight-default \
+ caihong-bluetooth-autostart caihong-boot-mark caihong-charge caihong-grow-rootfs \
+ caihong-hardware-mac caihong-keyboard caihong-mark-boot-successful caihong-pen-button \
+ caihong-wifi-regdom caihong-bluetooth-late-autostart.timer caihong-pen-autoconnect.timer \
+ caihong-pen-charge.timer caihong-pen-pair.timer caihong-rtc-sync.timer"
+
+GRAPHICAL_UNITS="caihong-backlight-restore caihong-clean-pogo-kde caihong-fix-kwin-brightness caihong-display-input"
+
+case "$1" in
+configure)
+    ldconfig || true
+    systemctl --system daemon-reload || true
+
+    for u in $UNITS; do
+        systemctl enable "$u" >/dev/null 2>&1 || true
+    done
+    for u in $GRAPHICAL_UNITS; do
+        systemctl enable "$u" >/dev/null 2>&1 || true
+    done
+
+    # 自编 PPD 不再保留：只装 tuned profile，tuned 在就给个档位。
+    # 不去 disable power-profiles-daemon——plasma-desktop 可能靠它，抢过来会让桌面丢档位。
+    if command -v tuned-adm >/dev/null 2>&1; then
+        systemctl enable tuned >/dev/null 2>&1 || true
+        tuned-adm profile caihong >/dev/null 2>&1 || true
+    fi
+    ;;
+abort-upgrade|abort-remove|abort-deconfigure)
+    ;;
+esac
+exit 0
