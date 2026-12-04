@@ -1,13 +1,16 @@
 #!/bin/bash
 # caihong-ctl —— 控制中心的后端（root 操作，经 pkexec 调用）
 #
+# v0.2.0: 档位改成「绝对 GPU MHz + 刷新率」，CPU 按 cluster 差异化调频
+#
 #   caihong-ctl status
 #   caihong-ctl bypass on|off
 #   caihong-ctl fast                  # 关旁路，为 VOOC/PPS 握手让路
 #   caihong-ctl limit <0-100>         # 充电上限（charge_control_end_threshold）
 #   caihong-ctl profile <power-saver|balanced|performance>
-#   caihong-ctl profile-get           # 读三档的自定义 cpu/gpu/boost 配置
-#   caihong-ctl profile-set <key> <cpu 0-100> <gpu 0-100> <boost 0|1>
+#   caihong-ctl profile-get           # 读三档的自定义配置
+#   caihong-ctl profile-set <key> <cpu 0-100> <gpu MHz> <refresh Hz> <boost 0|1>
+#   caihong-ctl profile-set <key> <cpu 0-100> <gpu 0-100> <boost 0|1>   # 旧格式
 #   caihong-ctl profile-restore       # 按配置重新应用当前档（开机用）
 #   caihong-ctl stage boot|dtbo <镜像路径>   # 校验并移入 /bootstore
 #   caihong-ctl stage-status          # boot / dtbo 备份是否就绪
@@ -17,12 +20,14 @@
 # 说明:
 # 1) charge_behaviour 是延迟下发的(驱动内部 5s 轮询), 写完立刻读还会是旧值,
 #    所以这里写完固定等 6 秒再回报状态。
-# 2) 三档的 cpu/gpu 百分比与 boost 存在 /etc/caihong/profiles.json,
-#    profile-set 既落盘又立即生效; 百分比相对 cpuinfo_max_freq,
-#    取 scaling_available_frequencies 里不超过该值的最高一档。
-# 3) stage 会校验 Android 文件头再落盘: boot 头 8 字节 "ANDROID!",
-#    dtbo 头 4 字节大端 d7b7ab1e。校验不过就不动 /bootstore，
-#    避免把 ColorOS 的 recovery/boot 镜像写进 boot_a。
+# 2) 三档存在 /etc/caihong/profiles.json，字段 cpu(%) / gpu_mhz / refresh / boost。
+#    profile 与 profile-set 都会落盘并立即 apply；profile-restore 开机回填。
+# 3) CPU 百分比不是所有 cluster 一个值：小核抬、超大核压，见 cpu_pct_for。
+# 4) GPU 用绝对 MHz，映射到 available_frequencies 里不超过它的最高一档。
+# 5) 刷新率通过 /usr/local/bin/caihong-display-mode 走 mutter 的 D-Bus
+#    ApplyMonitorsConfig 即时生效，不需要注销重登。
+# 6) stage 会校验 Android 文件头再落盘: boot 头 8 字节 "ANDROID!",
+#    dtbo 头 4 字节大端 d7b7ab1e。校验不过就不动 /bootstore。
 
 set -u
 
@@ -39,7 +44,8 @@ GPUFREQ=/sys/class/devfreq/3d00000.gpu
 BOOST=$CPUFREQ/boost
 CFG=/etc/caihong/profiles.json
 STORE=/bootstore
-DEFAULTS='{"power-saver":{"cpu":30,"gpu":50,"boost":0},"balanced":{"cpu":60,"gpu":80,"boost":0},"performance":{"cpu":100,"gpu":100,"boost":1}}'
+DISPMODE=/usr/local/bin/caihong-display-mode
+DEFAULTS='{"power-saver":{"cpu":30,"gpu_mhz":500,"refresh":90,"boost":0},"balanced":{"cpu":60,"gpu_mhz":680,"refresh":120,"boost":0},"performance":{"cpu":100,"gpu_mhz":834,"refresh":120,"boost":1}}'
 
 die() { echo "错误: $*" >&2; exit 1; }
 
@@ -69,6 +75,8 @@ show_status() {
     echo "limit_end=$(read_file "$B/charge_control_end_threshold")"
     echo "diag=$(read_file "$DIAG")"
     echo "profile=$(powerprofilesctl get 2>/dev/null)"
+    echo "gpu_cur=$(read_file "$GPUFREQ/cur_freq")"
+    echo "gpu_max=$(read_file "$GPUFREQ/max_freq")"
     echo "brightness=$(read_file "$BL/brightness")"
     echo "brightness_max=$(read_file "$BL/max_brightness")"
     echo "rtc=$(read_file /sys/class/rtc/rtc0/time)"
@@ -80,6 +88,31 @@ ensure_cfg() {
     mkdir -p "$(dirname "$CFG")" || die "建不了 $(dirname "$CFG")"
     printf '%s\n' "$DEFAULTS" > "$CFG" || die "写不了 $CFG"
     chmod 644 "$CFG" 2>/dev/null || true
+}
+
+# 旧格式（gpu 百分比）升级成新格式（gpu_mhz + refresh）
+migrate_cfg() {
+    [ -s "$CFG" ] || return 0
+    python3 - "$CFG" <<'PY' 2>/dev/null || true
+import json, sys
+p = sys.argv[1]
+try:
+    d = json.load(open(p))
+except Exception:
+    raise SystemExit
+changed = False
+for k, v in list(d.items()):
+    if not isinstance(v, dict):
+        continue
+    if 'gpu_mhz' not in v and 'gpu' in v:
+        v['gpu_mhz'] = int(round(int(v.get('gpu', 80)) * 834 / 100))
+        v.pop('gpu', None)
+        v.setdefault('refresh', 90 if k == 'power-saver' else 120)
+        d[k] = v
+        changed = True
+if changed:
+    json.dump(d, open(p, 'w'), indent=2)
+PY
 }
 
 # 百分比 -> 最接近且不超过的可用频率（取不到可用表就直接按比例算）
@@ -98,8 +131,42 @@ pick_freq() {
     echo "$best"
 }
 
+# MHz -> devfreq 的 Hz 频率表里不超过它的最高一档
+pick_mhz() {
+    local mhz=$1 list=$2 tgt best low f
+    tgt=$(( mhz * 1000000 ))
+    best=""
+    low=""
+    for f in $list; do
+        [ -n "$f" ] || continue
+        [ -z "$low" ] && low=$f
+        [ "$f" -le "$tgt" ] && best=$f
+    done
+    [ -n "$best" ] || best=${low:-$tgt}
+    echo "$best"
+}
+
+# SM8650 四个 cluster 差异化：保住小核调度响应，压掉最耗电的超大核。
+# 分档依据 cpuinfo_max_freq(kHz)：>=3.2G X4 / >=2.9G A720 大 /
+# >=2.5G A720 中 / 其余 A520 小。
+cpu_pct_for() {
+    local hw=$1 base=$2 up
+    [ -n "$hw" ] || { echo "$base"; return; }
+    if [ "$hw" -ge 3200000 ]; then
+        echo $(( base * 85 / 100 ))
+    elif [ "$hw" -ge 2900000 ]; then
+        echo $(( base * 95 / 100 ))
+    elif [ "$hw" -ge 2500000 ]; then
+        echo "$base"
+    else
+        up=$(( base * 130 / 100 ))
+        [ "$up" -gt 100 ] && up=100
+        echo "$up"
+    fi
+}
+
 apply_limits() {
-    local key=$1 cpu=$2 gpu=$3 boost=$4 d hw tgt
+    local key=$1 cpu=$2 gpu_mhz=$3 refresh=$4 boost=$5 d hw pct list tgt
 
     # 先让 PPD 进对应档，再覆盖频率上限（PPD 只在切换/启动时写一次，
     # 我们写在它后面才不会被立刻冲掉；插拔电源等事件可能触发 PPD 重新应用）
@@ -110,17 +177,23 @@ apply_limits() {
     for d in $CPUFREQ/policy*; do
         [ -d "$d" ] || continue
         hw=$(read_file "$d/cpuinfo_max_freq")
-        tgt=$(pick_freq "$hw" "$cpu" "$(read_file "$d/scaling_available_frequencies")") || continue
+        pct=$(cpu_pct_for "$hw" "$cpu")
+        list=$(read_file "$d/scaling_available_frequencies")
+        tgt=$(pick_freq "$hw" "$pct" "$list") || continue
         echo "$tgt" > "$d/scaling_max_freq" 2>/dev/null \
             || echo "warn=$(basename "$d") 写 scaling_max_freq 失败"
     done
 
     if [ -d "$GPUFREQ" ]; then
-        hw=$(read_file "$GPUFREQ/max_freq")
-        tgt=$(pick_freq "$hw" "$gpu" "$(read_file "$GPUFREQ/available_frequencies")") || tgt=""
-        if [ -n "$tgt" ]; then
-            echo "$tgt" > "$GPUFREQ/max_freq" 2>/dev/null || echo "warn=GPU 写 max_freq 失败"
-        fi
+        case "$gpu_mhz" in
+            ''|*[!0-9]*) : ;;
+            *)
+                list=$(read_file "$GPUFREQ/available_frequencies")
+                tgt=$(pick_mhz "$gpu_mhz" "$list")
+                [ -n "$tgt" ] && { echo "$tgt" > "$GPUFREQ/max_freq" 2>/dev/null \
+                    || echo "warn=GPU 写 max_freq 失败"; }
+                ;;
+        esac
     else
         echo "warn=没有 $GPUFREQ"
     fi
@@ -131,7 +204,29 @@ apply_limits() {
         echo "warn=没有 $BOOST"
     fi
 
-    echo "applied=$key cpu=${cpu}% gpu=${gpu}% boost=$boost"
+    if [ -n "$refresh" ] && [ -x "$DISPMODE" ]; then
+        "$DISPMODE" "$refresh" >/dev/null 2>&1 \
+            || echo "warn=切 ${refresh}Hz 失败（可在设置里手动选）"
+    fi
+
+    echo "applied=$key cpu=${cpu}% gpu=${gpu_mhz}MHz refresh=${refresh:-keep}Hz boost=$boost"
+    echo "gpu_cur=$(read_file "$GPUFREQ/cur_freq") gpu_max=$(read_file "$GPUFREQ/max_freq")"
+}
+
+# 从 profiles.json 取一条记录，输出 "cpu gpu_mhz refresh boost"
+read_profile() {
+    python3 - "$CFG" "$1" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1])).get(sys.argv[2]) or {}
+except Exception:
+    d = {}
+gpu = d.get('gpu_mhz')
+if gpu is None and d.get('gpu') is not None:
+    gpu = int(round(int(d['gpu']) * 834 / 100))
+print(d.get('cpu', 60), gpu if gpu is not None else 680,
+      d.get('refresh', 120), d.get('boost', 0))
+PY
 }
 
 [ -d "$B" ] || die "找不到 $B"
@@ -163,8 +258,6 @@ case "$cmd" in
         fi
         ;;
     fast)
-        # 快充与旁路互斥: 驱动在充电被 inhibit 时会主动取消 VOOC/PPS 会话,
-        # 而且不再自动重试, 所以必须先关旁路, 再让用户拔插一次.
         cur=$(behaviour)
         if [ "$cur" = inhibit-charge ]; then
             echo auto > "$B/charge_behaviour" || die "关闭旁路失败"
@@ -187,7 +280,6 @@ case "$cmd" in
         [ "$p" -ge 0 ] && [ "$p" -le 100 ] || die "范围 0-100"
         [ -w "$B/charge_control_end_threshold" ] || die "该内核不支持设置充电上限"
         echo "$p" > "$B/charge_control_end_threshold" || die "写入失败"
-        # 起始阈值必须低于结束阈值, 否则固件可能拒绝
         s=$(read_file "$B/charge_control_start_threshold")
         if [ -n "$s" ] && [ "$s" -ge "$p" ]; then
             echo $(( p > 5 ? p - 5 : 0 )) > "$B/charge_control_start_threshold" 2>/dev/null
@@ -202,55 +294,69 @@ case "$cmd" in
             *) die "用法: caihong-ctl profile <power-saver|balanced|performance>" ;;
         esac
         command -v powerprofilesctl >/dev/null || die "没有 powerprofilesctl"
-        powerprofilesctl set "$p" || die "切换失败（PPD 未运行？）"
-        sleep 1
-        echo "profile=$(powerprofilesctl get 2>/dev/null)"
+        ensure_cfg
+        migrate_cfg
+        cfgline=$(read_profile "$p")
+        set -- $cfgline
+        apply_limits "$p" "${1:-60}" "${2:-680}" "${3:-120}" "${4:-0}"
         ;;
     profile-get)
         ensure_cfg
+        migrate_cfg
         echo "active=$(powerprofilesctl get 2>/dev/null)"
         cat "$CFG"
         ;;
     profile-set)
-        key="${2:-}"; cpu="${3:-}"; gpu="${4:-}"; bst="${5:-}"
+        key="${2:-}"; cpu="${3:-}"; gpu="${4:-}"; p5="${5:-}"; p6="${6:-}"
         case "$key" in
             power-saver|balanced|performance) ;;
-            *) die "用法: caihong-ctl profile-set <key> <cpu 0-100> <gpu 0-100> <boost 0|1>" ;;
+            *) die "用法: caihong-ctl profile-set <key> <cpu 0-100> <gpu MHz> <refresh Hz> <boost 0|1>" ;;
         esac
-        for v in "$cpu" "$gpu"; do
-            case "$v" in ''|*[!0-9]*) die "cpu/gpu 必须是 0-100 的整数" ;; esac
-            [ "$v" -le 100 ] || die "cpu/gpu 范围 0-100"
-        done
+        case "$cpu" in ''|*[!0-9]*) die "cpu 必须是 0-100 的整数" ;; esac
+        case "$gpu" in ''|*[!0-9]*) die "gpu 必须是整数（新格式 MHz，旧格式百分比）" ;; esac
+        [ "$cpu" -le 100 ] || die "cpu 范围 0-100"
+        if [ -n "$p6" ]; then
+            refresh="$p5"; bst="$p6"
+        else
+            # 旧格式 <cpu> <gpu百分比> <boost>：百分比折算成 MHz，刷新率沿用当前
+            bst="$p5"
+            gpu=$(( gpu * 834 / 100 ))
+            refresh=""
+        fi
         case "$bst" in 0|1) ;; *) die "boost 只能是 0 或 1" ;; esac
+        if [ -n "$refresh" ]; then
+            case "$refresh" in ''|*[!0-9]*) die "refresh 必须是整数 Hz" ;; esac
+        fi
         ensure_cfg
-        python3 - "$CFG" "$key" "$cpu" "$gpu" "$bst" <<'PY' || die "写配置失败"
+        migrate_cfg
+        python3 - "$CFG" "$key" "$cpu" "$gpu" "$refresh" "$bst" <<'PY' || die "写配置失败"
 import json, sys
-path, key, cpu, gpu, bst = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+path, key = sys.argv[1], sys.argv[2]
+cpu, gpu, bst = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[6])
+refresh = int(sys.argv[5]) if sys.argv[5] else None
 with open(path) as f:
     data = json.load(f)
-data[key] = {"cpu": cpu, "gpu": gpu, "boost": bst}
-with open(path, "w") as f:
+rec = {'cpu': cpu, 'gpu_mhz': gpu, 'boost': bst}
+if refresh:
+    rec['refresh'] = refresh
+data[key] = rec
+with open(path, 'w') as f:
     json.dump(data, f, indent=2)
 PY
-        echo "saved=$key cpu=$cpu gpu=$gpu boost=$bst"
-        apply_limits "$key" "$cpu" "$gpu" "$bst"
+        if [ -z "$refresh" ]; then
+            refresh=$(read_profile "$key" | awk '{print $3}')
+        fi
+        echo "saved=$key cpu=$cpu gpu=${gpu}MHz refresh=${refresh}Hz boost=$bst"
+        apply_limits "$key" "$cpu" "$gpu" "$refresh" "$bst"
         ;;
     profile-restore)
         ensure_cfg
+        migrate_cfg
         key=$(powerprofilesctl get 2>/dev/null)
         [ -n "$key" ] || key=balanced
-        cfgline=$(python3 - "$CFG" "$key" <<'PY'
-import json, sys
-try:
-    with open(sys.argv[1]) as f:
-        d = json.load(f).get(sys.argv[2]) or {}
-except Exception:
-    d = {}
-print(d.get("cpu", 60), d.get("gpu", 80), d.get("boost", 0))
-PY
-)
+        cfgline=$(read_profile "$key")
         set -- $cfgline
-        apply_limits "$key" "${1:-60}" "${2:-80}" "${3:-0}"
+        apply_limits "$key" "${1:-60}" "${2:-680}" "${3:-120}" "${4:-0}"
         ;;
     stage)
         what="${2:-}"; src="${3:-}"
@@ -269,13 +375,11 @@ PY
             head8=$(head -c 8 "$src" 2>/dev/null | tr -d '\000')
             [ "$head8" = "ANDROID!" ] || die "不是 Android boot 镜像：文件头应为 ANDROID!，实际 [$head8]"
         else
-            # dtbo 头 4 字节大端 0xd7b7ab1e
             head4=$(od -An -tx1 -N4 "$src" | tr -d ' \n')
             [ "$head4" = "$magic" ] || die "不是 dtbo 镜像：文件头应为 d7b7ab1e，实际 [$head4]"
         fi
 
         mkdir -p "$STORE" || die "建不了 $STORE（/bootstore 没挂载？）"
-        # 用户要的是“移动”，跨文件系统时 mv 内部就是 copy+unlink
         mv -f "$src" "$dst" || die "写入 $dst 失败"
         chmod 644 "$dst" 2>/dev/null || true
         sync
@@ -308,7 +412,6 @@ PY
         [ -n "$max" ] && [ "$max" -gt 0 ] || die "读不到 $BL/max_brightness"
         [ -w "$BL/brightness" ] || die "没有写 $BL/brightness 的权限"
         echo $(( max * v / 100 )) > "$BL/brightness" || die "写入失败"
-        # 记下来，下次开机 caihong-backlight-restore 按这个值回填（否则 PowerDevil 顶到 100%）
         mkdir -p /var/lib/caihong
         echo "$v" > /var/lib/caihong/backlight-pct 2>/dev/null || true
         echo "亮度已设为 ${v}%"
@@ -320,6 +423,6 @@ PY
         echo "rtc=$(read_file /sys/class/rtc/rtc0/time)"
         ;;
     *)
-        die "用法: $0 {status|bypass on|off|fast|limit <0-100>|profile <p>|profile-get|profile-set <p> <cpu> <gpu> <boost>|profile-restore|stage boot|dtbo <file>|stage-status|brightness <0-100>|rtc}"
+        die "用法: $0 {status|bypass on|off|fast|limit <0-100>|profile <p>|profile-get|profile-set <p> <cpu> <gpuMHz> <refreshHz> <boost>|profile-restore|stage boot|dtbo <file>|stage-status|brightness <0-100>|rtc}"
         ;;
 esac
