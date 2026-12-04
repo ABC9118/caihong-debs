@@ -3,7 +3,12 @@
 
 [org.gnome.settings-daemon.plugins.power]
 sleep-inactive-ac-type='nothing'
-power-button-action='interactive'
+# 电源键交给 caihong-pwrkey-gnome 守护（短按息屏 / 长按弹关机确认）。
+# 不能设 'interactive'，否则短按也会直接弹菜单；GNOME 没有“仅关屏”选项。
+power-button-action='nothing'
+# 自动亮度彻底关闭：caihong 的 ALS 没注册成 GNOME 认识的设备，
+# 开着只会让滑块和 ALS 双写导致闪烁。
+ambient-enabled=false
 
 [org.gnome.desktop.session]
 idle-delay=uint32 300
