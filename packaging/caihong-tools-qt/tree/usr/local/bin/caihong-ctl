@@ -1,0 +1,325 @@
+#!/bin/bash
+# caihong-ctl —— 控制中心的后端（root 操作，经 pkexec 调用）
+#
+#   caihong-ctl status
+#   caihong-ctl bypass on|off
+#   caihong-ctl fast                  # 关旁路，为 VOOC/PPS 握手让路
+#   caihong-ctl limit <0-100>         # 充电上限（charge_control_end_threshold）
+#   caihong-ctl profile <power-saver|balanced|performance>
+#   caihong-ctl profile-get           # 读三档的自定义 cpu/gpu/boost 配置
+#   caihong-ctl profile-set <key> <cpu 0-100> <gpu 0-100> <boost 0|1>
+#   caihong-ctl profile-restore       # 按配置重新应用当前档（开机用）
+#   caihong-ctl stage boot|dtbo <镜像路径>   # 校验并移入 /bootstore
+#   caihong-ctl stage-status          # boot / dtbo 备份是否就绪
+#   caihong-ctl brightness <0-100>
+#   caihong-ctl rtc                   # 立即把系统时间写进 RTC
+#
+# 说明:
+# 1) charge_behaviour 是延迟下发的(驱动内部 5s 轮询), 写完立刻读还会是旧值,
+#    所以这里写完固定等 6 秒再回报状态。
+# 2) 三档的 cpu/gpu 百分比与 boost 存在 /etc/caihong/profiles.json,
+#    profile-set 既落盘又立即生效; 百分比相对 cpuinfo_max_freq,
+#    取 scaling_available_frequencies 里不超过该值的最高一档。
+# 3) stage 会校验 Android 文件头再落盘: boot 头 8 字节 "ANDROID!",
+#    dtbo 头 4 字节大端 d7b7ab1e。校验不过就不动 /bootstore，
+#    避免把 ColorOS 的 recovery/boot 镜像写进 boot_a。
+
+set -u
+
+B=/sys/class/power_supply/qcom-battmgr-bat
+U=/sys/class/power_supply/qcom-battmgr-usb
+P=/sys/devices/platform/pmic-glink/pmic_glink.power-supply.0
+DIAG=$P/oneplus_charge_control_status
+FASTCHG=$P/oneplus_fastchg_status
+CP=/sys/class/power_supply/sc8547-0-6f
+BL=/sys/class/backlight/ktz8866-backlight
+RTC_WRITE=/usr/local/bin/caihong-rtc-write
+CPUFREQ=/sys/devices/system/cpu/cpufreq
+GPUFREQ=/sys/class/devfreq/3d00000.gpu
+BOOST=$CPUFREQ/boost
+CFG=/etc/caihong/profiles.json
+STORE=/bootstore
+DEFAULTS='{"power-saver":{"cpu":30,"gpu":50,"boost":0},"balanced":{"cpu":60,"gpu":80,"boost":0},"performance":{"cpu":100,"gpu":100,"boost":1}}'
+
+die() { echo "错误: $*" >&2; exit 1; }
+
+read_file() { cat "$1" 2>/dev/null | tr -d '\n'; }
+
+# charge_behaviour 是 enum 文件, 读出来形如 "[auto] inhibit-charge",
+# 方括号里才是当前生效值, 不能简单 grep 子串.
+behaviour() {
+    read_file "$B/charge_behaviour" | sed -n 's/.*\[\([^]]*\)\].*/\1/p'
+}
+
+show_status() {
+    echo "behaviour=$(behaviour)"
+    echo "status=$(read_file "$B/status")"
+    echo "capacity=$(read_file "$B/capacity")"
+    echo "current_now=$(read_file "$B/current_now")"
+    echo "voltage_now=$(read_file "$B/voltage_now")"
+    echo "usb_voltage_now=$(read_file "$U/voltage_now")"
+    echo "usb_current_now=$(read_file "$U/current_now")"
+    echo "usb_current_max=$(read_file "$U/current_max")"
+    echo "usb_type=$(read_file "$U/usb_type")"
+    echo "usb_online=$(read_file "$U/online")"
+    echo "cp_voltage_now=$(read_file "$CP/voltage_now")"
+    echo "cp_current_now=$(read_file "$CP/current_now")"
+    echo "fastchg=$(read_file "$FASTCHG")"
+    echo "limit_start=$(read_file "$B/charge_control_start_threshold")"
+    echo "limit_end=$(read_file "$B/charge_control_end_threshold")"
+    echo "diag=$(read_file "$DIAG")"
+    echo "profile=$(powerprofilesctl get 2>/dev/null)"
+    echo "brightness=$(read_file "$BL/brightness")"
+    echo "brightness_max=$(read_file "$BL/max_brightness")"
+    echo "rtc=$(read_file /sys/class/rtc/rtc0/time)"
+}
+
+# ---------------------------------------------------------------- 档位配置
+ensure_cfg() {
+    [ -s "$CFG" ] && return 0
+    mkdir -p "$(dirname "$CFG")" || die "建不了 $(dirname "$CFG")"
+    printf '%s\n' "$DEFAULTS" > "$CFG" || die "写不了 $CFG"
+    chmod 644 "$CFG" 2>/dev/null || true
+}
+
+# 百分比 -> 最接近且不超过的可用频率（取不到可用表就直接按比例算）
+pick_freq() {
+    local hw=$1 pct=$2 list=$3 tgt best low f
+    [ -n "$hw" ] || return 1
+    tgt=$(( hw * pct / 100 ))
+    best=""
+    low=""
+    for f in $list; do
+        [ -n "$f" ] || continue
+        [ -z "$low" ] && low=$f
+        [ "$f" -le "$tgt" ] && best=$f
+    done
+    [ -n "$best" ] || best=${low:-$tgt}
+    echo "$best"
+}
+
+apply_limits() {
+    local key=$1 cpu=$2 gpu=$3 boost=$4 d hw tgt
+
+    # 先让 PPD 进对应档，再覆盖频率上限（PPD 只在切换/启动时写一次，
+    # 我们写在它后面才不会被立刻冲掉；插拔电源等事件可能触发 PPD 重新应用）
+    if command -v powerprofilesctl >/dev/null; then
+        powerprofilesctl set "$key" 2>/dev/null || echo "warn=powerprofilesctl set $key 失败"
+    fi
+
+    for d in $CPUFREQ/policy*; do
+        [ -d "$d" ] || continue
+        hw=$(read_file "$d/cpuinfo_max_freq")
+        tgt=$(pick_freq "$hw" "$cpu" "$(read_file "$d/scaling_available_frequencies")") || continue
+        echo "$tgt" > "$d/scaling_max_freq" 2>/dev/null \
+            || echo "warn=$(basename "$d") 写 scaling_max_freq 失败"
+    done
+
+    if [ -d "$GPUFREQ" ]; then
+        hw=$(read_file "$GPUFREQ/max_freq")
+        tgt=$(pick_freq "$hw" "$gpu" "$(read_file "$GPUFREQ/available_frequencies")") || tgt=""
+        if [ -n "$tgt" ]; then
+            echo "$tgt" > "$GPUFREQ/max_freq" 2>/dev/null || echo "warn=GPU 写 max_freq 失败"
+        fi
+    else
+        echo "warn=没有 $GPUFREQ"
+    fi
+
+    if [ -w "$BOOST" ]; then
+        echo "$boost" > "$BOOST" 2>/dev/null || echo "warn=写 boost 失败"
+    else
+        echo "warn=没有 $BOOST"
+    fi
+
+    echo "applied=$key cpu=${cpu}% gpu=${gpu}% boost=$boost"
+}
+
+[ -d "$B" ] || die "找不到 $B"
+
+cmd="${1:-status}"
+case "$cmd" in
+    status)
+        show_status
+        ;;
+    bypass)
+        v="${2:-}"
+        case "$v" in
+            on)  echo inhibit-charge > "$B/charge_behaviour" || die "写入失败" ;;
+            off) echo auto > "$B/charge_behaviour" || die "写入失败" ;;
+            *)   die "用法: caihong-ctl bypass on|off" ;;
+        esac
+        echo "已下发, 等待固件生效..."
+        sleep 6
+        show_status
+        if [ "$v" = off ] && [ "$(behaviour)" = inhibit-charge ]; then
+            d=$(read_file "$DIAG")
+            case "$d" in *latched=1*)
+                echo "hint=仍被充电上限锁住: 电量已 >= charge_control_end_threshold($(read_file "$B/charge_control_end_threshold")%), 把上限调高或插拔一次才会恢复充电"
+                ;;
+            *)
+                echo "hint=固件没有接受 un-inhibit (diag: $d), 尝试插拔一次数据线"
+                ;;
+            esac
+        fi
+        ;;
+    fast)
+        # 快充与旁路互斥: 驱动在充电被 inhibit 时会主动取消 VOOC/PPS 会话,
+        # 而且不再自动重试, 所以必须先关旁路, 再让用户拔插一次.
+        cur=$(behaviour)
+        if [ "$cur" = inhibit-charge ]; then
+            echo auto > "$B/charge_behaviour" || die "关闭旁路失败"
+            echo "已关闭旁路供电, 等待固件生效..."
+            sleep 4
+        else
+            echo "旁路本来就没开"
+        fi
+        if [ "$(behaviour)" = inhibit-charge ]; then
+            die "旁路仍处于开启状态, 请稍后重试"
+        fi
+        show_status
+        echo "hint=请拔下数据线, 等 2 秒后重新插入; VOOC/PPS 握手只在插入时触发"
+        ;;
+    limit)
+        p="${2:-}"
+        case "$p" in
+            ''|*[!0-9]*) die "用法: caihong-ctl limit <0-100>" ;;
+        esac
+        [ "$p" -ge 0 ] && [ "$p" -le 100 ] || die "范围 0-100"
+        [ -w "$B/charge_control_end_threshold" ] || die "该内核不支持设置充电上限"
+        echo "$p" > "$B/charge_control_end_threshold" || die "写入失败"
+        # 起始阈值必须低于结束阈值, 否则固件可能拒绝
+        s=$(read_file "$B/charge_control_start_threshold")
+        if [ -n "$s" ] && [ "$s" -ge "$p" ]; then
+            echo $(( p > 5 ? p - 5 : 0 )) > "$B/charge_control_start_threshold" 2>/dev/null
+        fi
+        echo "充电上限已设为 ${p}%"
+        show_status
+        ;;
+    profile)
+        p="${2:-}"
+        case "$p" in
+            power-saver|balanced|performance) ;;
+            *) die "用法: caihong-ctl profile <power-saver|balanced|performance>" ;;
+        esac
+        command -v powerprofilesctl >/dev/null || die "没有 powerprofilesctl"
+        powerprofilesctl set "$p" || die "切换失败（PPD 未运行？）"
+        sleep 1
+        echo "profile=$(powerprofilesctl get 2>/dev/null)"
+        ;;
+    profile-get)
+        ensure_cfg
+        echo "active=$(powerprofilesctl get 2>/dev/null)"
+        cat "$CFG"
+        ;;
+    profile-set)
+        key="${2:-}"; cpu="${3:-}"; gpu="${4:-}"; bst="${5:-}"
+        case "$key" in
+            power-saver|balanced|performance) ;;
+            *) die "用法: caihong-ctl profile-set <key> <cpu 0-100> <gpu 0-100> <boost 0|1>" ;;
+        esac
+        for v in "$cpu" "$gpu"; do
+            case "$v" in ''|*[!0-9]*) die "cpu/gpu 必须是 0-100 的整数" ;; esac
+            [ "$v" -le 100 ] || die "cpu/gpu 范围 0-100"
+        done
+        case "$bst" in 0|1) ;; *) die "boost 只能是 0 或 1" ;; esac
+        ensure_cfg
+        python3 - "$CFG" "$key" "$cpu" "$gpu" "$bst" <<'PY' || die "写配置失败"
+import json, sys
+path, key, cpu, gpu, bst = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+with open(path) as f:
+    data = json.load(f)
+data[key] = {"cpu": cpu, "gpu": gpu, "boost": bst}
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+PY
+        echo "saved=$key cpu=$cpu gpu=$gpu boost=$bst"
+        apply_limits "$key" "$cpu" "$gpu" "$bst"
+        ;;
+    profile-restore)
+        ensure_cfg
+        key=$(powerprofilesctl get 2>/dev/null)
+        [ -n "$key" ] || key=balanced
+        cfgline=$(python3 - "$CFG" "$key" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        d = json.load(f).get(sys.argv[2]) or {}
+except Exception:
+    d = {}
+print(d.get("cpu", 60), d.get("gpu", 80), d.get("boost", 0))
+PY
+)
+        set -- $cfgline
+        apply_limits "$key" "${1:-60}" "${2:-80}" "${3:-0}"
+        ;;
+    stage)
+        what="${2:-}"; src="${3:-}"
+        case "$what" in
+            boot) dst="$STORE/boot_android.img"; cap=$((256*1024*1024)); magic="ANDROID!" ;;
+            dtbo) dst="$STORE/dtbo_android.img"; cap=$((32*1024*1024)); magic="d7b7ab1e" ;;
+            *) die "用法: caihong-ctl stage boot|dtbo <镜像路径>" ;;
+        esac
+        [ -n "$src" ] || die "用法: caihong-ctl stage $what <镜像路径>"
+        [ -f "$src" ] || die "找不到 $src"
+        size=$(stat -c %s "$src" 2>/dev/null || echo 0)
+        [ "$size" -gt 0 ] || die "$src 是空文件"
+        [ "$size" -le "$cap" ] || die "$src 太大（${size} 字节，上限 ${cap}），是不是选错了？"
+
+        if [ "$what" = boot ]; then
+            head8=$(head -c 8 "$src" 2>/dev/null | tr -d '\000')
+            [ "$head8" = "ANDROID!" ] || die "不是 Android boot 镜像：文件头应为 ANDROID!，实际 [$head8]"
+        else
+            # dtbo 头 4 字节大端 0xd7b7ab1e
+            head4=$(od -An -tx1 -N4 "$src" | tr -d ' \n')
+            [ "$head4" = "$magic" ] || die "不是 dtbo 镜像：文件头应为 d7b7ab1e，实际 [$head4]"
+        fi
+
+        mkdir -p "$STORE" || die "建不了 $STORE（/bootstore 没挂载？）"
+        # 用户要的是“移动”，跨文件系统时 mv 内部就是 copy+unlink
+        mv -f "$src" "$dst" || die "写入 $dst 失败"
+        chmod 644 "$dst" 2>/dev/null || true
+        sync
+        echo "staged=$what size=$size dst=$dst"
+        ;;
+    stage-status)
+        if [ ! -d "$STORE" ]; then
+            echo "store=missing"
+            echo "boot=missing"
+            echo "dtbo=missing"
+            exit 0
+        fi
+        echo "store=ok"
+        for pair in "boot:$STORE/boot_android.img" "dtbo:$STORE/dtbo_android.img"; do
+            k=${pair%%:*}; f=${pair#*:}
+            if [ -s "$f" ]; then
+                echo "$k=ok $(stat -c %s "$f")"
+            else
+                echo "$k=missing"
+            fi
+        done
+        ;;
+    brightness)
+        v="${2:-}"
+        case "$v" in
+            ''|*[!0-9]*) die "用法: caihong-ctl brightness <0-100>" ;;
+        esac
+        [ "$v" -ge 1 ] && [ "$v" -le 100 ] || die "范围 1-100"
+        max=$(read_file "$BL/max_brightness")
+        [ -n "$max" ] && [ "$max" -gt 0 ] || die "读不到 $BL/max_brightness"
+        [ -w "$BL/brightness" ] || die "没有写 $BL/brightness 的权限"
+        echo $(( max * v / 100 )) > "$BL/brightness" || die "写入失败"
+        # 记下来，下次开机 caihong-backlight-restore 按这个值回填（否则 PowerDevil 顶到 100%）
+        mkdir -p /var/lib/caihong
+        echo "$v" > /var/lib/caihong/backlight-pct 2>/dev/null || true
+        echo "亮度已设为 ${v}%"
+        echo "brightness=$(read_file "$BL/brightness")"
+        ;;
+    rtc)
+        [ -x "$RTC_WRITE" ] || die "缺 $RTC_WRITE"
+        "$RTC_WRITE" || die "写 RTC 失败"
+        echo "rtc=$(read_file /sys/class/rtc/rtc0/time)"
+        ;;
+    *)
+        die "用法: $0 {status|bypass on|off|fast|limit <0-100>|profile <p>|profile-get|profile-set <p> <cpu> <gpu> <boost>|profile-restore|stage boot|dtbo <file>|stage-status|brightness <0-100>|rtc}"
+        ;;
+esac

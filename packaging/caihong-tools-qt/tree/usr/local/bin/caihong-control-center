@@ -1,0 +1,1878 @@
+#!/usr/bin/env python3
+"""Caihong 控制中心 v2 —— 主页 / 控制 / 测试 / 日志（触摸友好）.
+
+依赖: python3-pyqt6
+后端: /usr/local/bin/caihong-ctl（root 操作，经 pkexec）
+      /usr/bin/caihong-boot（boot 槽互换，pkexec）
+
+布局：横版长窗，顶栏是居中的悬浮胶囊分页条，内容区 1240×830。
+  主页  —— 只读：电量 / 功率 / 温度 / 频率 / 内存 / 网络 + 功率曲线 + 切到 Android
+  控制  —— 会写硬件的开关：旁路供电、快充、充电上限、性能档位、背光
+  测试  —— 常用硬件自检命令，点一下把输出打到下面
+  日志  —— journalctl / 文件实时跟踪，带开关（默认关，避免常驻耗电）
+"""
+
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+
+# 必须在 import QtWidgets 之前，QApplication 起来之后再设就不生效了。
+os.environ.setdefault("QT_SCALE_FACTOR", "0.75")
+
+from PyQt6.QtCore import (  # noqa: E402
+    QEasingCurve, QPointF, QProcess, QPropertyAnimation, QRectF, Qt, QTimer,
+    pyqtProperty, pyqtSignal,
+)
+from PyQt6.QtGui import (  # noqa: E402
+    QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPolygonF,
+)
+from PyQt6.QtWidgets import (  # noqa: E402
+    QAbstractButton, QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog,
+    QFrame, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+BACKEND = "/usr/local/bin/caihong-ctl"
+BOOTCTL = "/usr/bin/caihong-boot"
+CAMERA = "/usr/bin/qcam"
+FLASHLIGHT = "/usr/local/bin/caihong-flashlight-toggle"
+BAT = "/sys/class/power_supply/qcom-battmgr-bat"
+USB = "/sys/class/power_supply/qcom-battmgr-usb"
+CP0 = "/sys/class/power_supply/sc8547-0-6f"
+BL = "/sys/class/backlight/ktz8866-backlight"
+RTC = "/sys/class/rtc/rtc0/time"
+DIAG = ("/sys/devices/platform/pmic-glink/pmic_glink.power-supply.0/"
+        "oneplus_charge_control_status")
+FASTCHG = ("/sys/devices/platform/pmic-glink/pmic_glink.power-supply.0/"
+           "oneplus_fastchg_status")
+
+FG = "#e8eaed"
+FG2 = "#9aa0a6"
+ACCENT = "#3b82f6"
+OK = "#4ade80"
+WARN = "#fbbf24"
+BAD = "#f87171"
+CARD = "#23262e"
+CARD2 = "#1b1d22"
+LINE = "#333844"
+
+QSS = """
+QWidget#root { background: #16181d; }
+QWidget { color: #e8eaed; font-size: 14px; }
+QFrame#navpill { background: #23262e; border-radius: 21px; }
+QPushButton#nav {
+    border: none; border-radius: 17px; padding: 0 24px;
+    font-size: 14px; color: #9aa0a6; background: transparent;
+}
+QPushButton#nav:hover { background: #2b2f38; color: #e8eaed; }
+QPushButton#nav:checked { background: #3b82f6; color: #ffffff; font-weight: 600; }
+QFrame#card { background: #23262e; border-radius: 16px; }
+QFrame#card2 { background: #1b1d22; border-radius: 14px; }
+QLabel#cardTitle { color: #9aa0a6; font-size: 13px; }
+QLabel#metric { color: #e8eaed; font-size: 21px; font-weight: 600; }
+QLabel#metricSm { color: #e8eaed; font-size: 16px; font-weight: 600; }
+QLabel#hero { color: #ffffff; font-size: 46px; font-weight: 700; }
+QLabel#chip {
+    border-radius: 13px; padding: 6px 14px; font-size: 14px; font-weight: 600;
+}
+QLabel#hint { color: #7d838f; font-size: 12px; }
+QLabel#rowTitle { color: #e8eaed; font-size: 15px; font-weight: 600; }
+QLabel#value { color: #ffffff; font-size: 34px; font-weight: 700; }
+QLabel#warnText { color: #fbbf24; font-size: 12px; }
+QPushButton#primary {
+    background: #3b82f6; color: #ffffff; border: none; border-radius: 14px;
+    font-size: 16px; font-weight: 600; min-height: 48px; padding: 0 20px;
+}
+QPushButton#primary:hover { background: #4b8ef7; }
+QPushButton#primary:pressed { background: #2f6fd6; }
+QPushButton#primary:disabled { background: #2b3550; color: #8a93a8; }
+QPushButton#ghost {
+    background: #2b2f38; color: #e8eaed; border: 1px solid #3a3f4a;
+    border-radius: 11px; font-size: 13px; min-height: 40px; padding: 0 14px;
+}
+QPushButton#ghost:hover { border-color: #4b8ef7; }
+QPushButton#ghost:pressed { background: #333844; }
+QPushButton#soft {
+    background: #2b2f38; color: #e8eaed; border: 1px solid #3a3f4a;
+    border-radius: 12px; font-size: 13px; min-height: 38px; padding: 0 18px;
+}
+QPushButton#soft:hover { background: #333844; border-color: #4b8ef7; }
+QPushButton#soft:pressed { background: #3a4150; }
+QPushButton#soft:disabled { color: #6b7280; border-color: #2c3038; }
+QPushButton#accent {
+    background: #3b82f6; color: #ffffff; border: none; border-radius: 12px;
+    font-size: 13px; font-weight: 600; min-height: 38px; padding: 0 18px;
+}
+QPushButton#accent:hover { background: #4b8ef7; }
+QPushButton#accent:pressed { background: #2f6fd6; }
+QPushButton#accent:disabled { background: #2b3550; color: #8a93a8; }
+QPushButton#chipBtn {
+    background: #2b2f38; color: #e8eaed; border: none; border-radius: 13px;
+    font-size: 13px; min-height: 34px; padding: 0 16px;
+}
+QPushButton#chipBtn:checked { background: #3b82f6; color: #ffffff; font-weight: 600; }
+QPushButton#apply {
+    background: #2b2f38; color: #e8eaed; border: 1px solid #3a3f4a;
+    border-radius: 11px; font-size: 13px; min-height: 38px; min-width: 104px;
+}
+QPushButton#apply:hover { border-color: #4b8ef7; }
+QSlider::groove:horizontal {
+    height: 6px; border-radius: 3px; background: #2c3038;
+}
+QSlider::sub-page:horizontal {
+    height: 6px; border-radius: 3px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 #2563eb, stop:1 #60a5fa);
+}
+QSlider::handle:horizontal {
+    width: 18px; height: 18px; margin: -6px 0;
+    border-radius: 9px; background: #ffffff; border: 2px solid #3b82f6;
+}
+QSlider::handle:horizontal:hover { border-color: #93c5fd; }
+QPlainTextEdit {
+    background: #111318; color: #cfd3da; border: 1px solid #2c3038;
+    border-radius: 12px; font-family: "JetBrains Mono", "Noto Sans Mono", monospace;
+    font-size: 12px; padding: 8px;
+}
+QComboBox, QLineEdit {
+    background: #2b2f38; border: 1px solid #3a3f4a; border-radius: 10px;
+    padding: 8px 12px; min-height: 22px; font-size: 13px;
+}
+QComboBox QAbstractItemView {
+    background: #23262e; selection-background-color: #3b82f6; border: 1px solid #3a3f4a;
+}
+"""
+
+# 充电状态 -> (文字, 前景色, 背景色)
+STATES = {
+    "off":    ("不在充电", "#9e9e9e", "#2a2a2a"),
+    "slow":   ("慢速充电", WARN, "#3a2c10"),
+    "vooc":   ("VOOC 快充", OK, "#14351c"),
+    "pps":    ("PPS 快充", "#64b5f6", "#0f2b3d"),
+    "other":  ("其它快充", "#4db6ac", "#0e3330"),
+    "bypass": ("旁路供电", "#c084fc", "#2e1636"),
+}
+
+PROFILES = (
+    ("power-saver", "省电", "CPU 30% / GPU 50%"),
+    ("balanced", "平衡", "CPU 60% / GPU 80%"),
+    ("performance", "性能", "满速（含 boost）"),
+)
+
+
+# ---------------------------------------------------------------- 读数工具
+def read(path: str, default: str = "-") -> str:
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def num(path: str) -> int | None:
+    v = read(path)
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def active(value: str) -> str:
+    """enum 型 sysfs 读出来是 "[auto] inhibit-charge"，方括号里才是当前值。"""
+    m = re.search(r"\[([^\]]+)\]", value)
+    return m.group(1) if m else value.strip()
+
+
+def kv(text: str) -> dict[str, str]:
+    return {k: v for k, v in re.findall(r"(\w+)=([\w.-]+)", text)}
+
+
+def fmt_w(w: float) -> str:
+    return f"{w:.2f} W" if abs(w) < 10 else f"{w:.1f} W"
+
+
+def battery() -> dict[str, float]:
+    v = num(f"{BAT}/voltage_now") or 0
+    i = num(f"{BAT}/current_now") or 0
+    return {"volt": v / 1e6, "cur": i / 1e3, "watt": v * i / 1e12}
+
+
+def charger() -> dict[str, float]:
+    """USB 口读数；固件在某些 VOOC 会话里 current_now 回 0，
+    这时退到电荷泵的 VBUS/IBUS 遥测。"""
+    v = num(f"{USB}/voltage_now") or 0
+    i = num(f"{USB}/current_now") or 0
+    src = "usb"
+    if (i == 0 or v == 0) and read(f"{CP0}/voltage_now") != "-":
+        v = num(f"{CP0}/voltage_now") or v
+        i = num(f"{CP0}/current_now") or i
+        src = "cp"
+    return {"volt": v / 1e6, "cur": i / 1e3, "watt": v * i / 1e12, "src": src}
+
+
+def protocol() -> tuple[str, str]:
+    fg = kv(read(FASTCHG))
+    owner = fg.get("owner", "")
+    utype = active(read(f"{USB}/usb_type"))
+    online = read(f"{USB}/online")
+    charging = read(f"{BAT}/status") in ("Charging", "Full")
+    bypass = active(read(f"{BAT}/charge_behaviour")) == "inhibit-charge"
+
+    if bypass:
+        return "bypass", "旁路（不充电）"
+    if online != "1" or not charging:
+        return ("off", "未连接适配器") if online != "1" else ("slow", "适配器已连接但未充电")
+    if owner == "vooc":
+        return "vooc", f"VOOC（固件 owner=vooc，{utype}）"
+    if owner == "pps" or utype == "PD_PPS":
+        return "pps", f"PPS（owner={owner or 'idle'}，{utype}）"
+    watt = charger()["watt"]
+    if utype in ("PD", "PD_DRP") or watt >= 10:
+        return "other", f"PD / 高压直充（{utype}，{fmt_w(watt)}）"
+    return "slow", f"5V 常规（{utype}，{fmt_w(watt)}）"
+
+
+def temps() -> dict[str, float]:
+    """从 thermal zone 里挑最高温：CPU / GPU / 电池。"""
+    out: dict[str, float] = {}
+    base = "/sys/class/thermal"
+    try:
+        zones = sorted(z for z in os.listdir(base) if z.startswith("thermal_zone"))
+    except OSError:
+        return out
+    for z in zones:
+        kind = read(f"{base}/{z}/type", "").lower()
+        raw = num(f"{base}/{z}/temp")
+        if raw is None or raw <= 0:
+            continue
+        c = raw / 1000.0
+        if "gpu" in kind:
+            key = "gpu"
+        elif "cpu" in kind or "soc" in kind or "cluster" in kind:
+            key = "cpu"
+        elif "batt" in kind or "bcl" in kind:
+            key = "bat"
+        elif "skin" in kind or "quiet" in kind:
+            key = "skin"
+        else:
+            continue
+        out[key] = max(out.get(key, 0.0), c)
+    return out
+
+
+def cpu_ghz() -> str:
+    base = "/sys/devices/system/cpu/cpufreq"
+    vals = []
+    try:
+        for p in os.listdir(base):
+            if p.startswith("policy"):
+                v = num(f"{base}/{p}/scaling_cur_freq")
+                if v:
+                    vals.append(v / 1e6)
+    except OSError:
+        pass
+    if not vals:
+        return "-"
+    return f"最高 {max(vals):.2f} GHz · {len(vals)} 簇"
+
+
+def mem_state() -> str:
+    info = {}
+    for line in read("/proc/meminfo", "").splitlines():
+        k, _, v = line.partition(":")
+        info[k] = v.strip()
+    try:
+        total = int(info["MemTotal"].split()[0])
+        avail = int(info["MemAvailable"].split()[0])
+    except (KeyError, ValueError, IndexError):
+        return "-"
+    used = (total - avail) / 1024 / 1024
+    return f"{used:.1f} / {total / 1024 / 1024:.1f} GB（{used * 100 / (total / 1024 / 1024):.0f}%）"
+
+
+def net_state() -> str:
+    try:
+        for n in sorted(os.listdir("/sys/class/net")):
+            if n == "lo":
+                continue
+            if read(f"/sys/class/net/{n}/operstate") == "up":
+                speed = read(f"/sys/class/net/{n}/speed", "")
+                extra = f" · {speed} Mb/s" if speed.isdigit() and int(speed) > 0 else ""
+                return f"{n}{extra}"
+    except OSError:
+        pass
+    return "未连接"
+
+
+def run_root(*args: str) -> tuple[int, str]:
+    """经 pkexec 调后端；polkit 规则允许本地活动会话免密。"""
+    try:
+        p = subprocess.run(["pkexec", BACKEND, *args],
+                           capture_output=True, text=True, timeout=90)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def run_prog_root(prog: str, *args: str, timeout: int = 120) -> tuple[int, str]:
+    """经 pkexec 调任意后端程序（polkit 规则里放行了 caihong-ctl 与 caihong-boot）。"""
+    try:
+        p = subprocess.run(["pkexec", prog, *args],
+                           capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def warn(parent: QWidget, msg: str) -> None:
+    print(msg, file=sys.stderr)
+    QMessageBox.warning(parent, "操作失败", (msg or "未知错误").strip()[:400])
+
+
+def hint(text: str, lines: int = 1) -> QLabel:
+    """说明文字。wordWrap 的 QLabel 在布局里容易被压成一行，
+    按行数给个最小高度才不会被裁掉。"""
+    lb = QLabel(text)
+    lb.setObjectName("hint")
+    lb.setWordWrap(True)
+    lb.setMinimumHeight(max(1, lines) * 18)
+    lb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+    return lb
+
+
+def card(title: str = "") -> tuple[QFrame, QVBoxLayout]:
+    """统一的圆角卡片，返回 (frame, 竖向布局)。"""
+    f = QFrame()
+    f.setObjectName("card")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(18, 14, 18, 14)
+    lay.setSpacing(8)
+    if title:
+        t = QLabel(title)
+        t.setObjectName("cardTitle")
+        lay.addWidget(t)
+    return f, lay
+
+
+# ---------------------------------------------------------------- 功率曲线
+class PowerChart(QWidget):
+    """最近 120 秒的电池功率 / 适配器输入，纯 QPainter 绘制，不引 matplotlib。"""
+
+    HIST = 120
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bat: list[float] = []
+        self.ad: list[float] = []
+        self.online = False
+        self.setFixedHeight(176)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def push(self, bat: float, ad: float, online: bool) -> None:
+        self.bat.append(max(0.0, bat))
+        self.ad.append(max(0.0, ad) if online else 0.0)
+        self.online = online
+        for series in (self.bat, self.ad):
+            if len(series) > self.HIST:
+                del series[:-self.HIST]
+        self.update()
+
+    def _series(self, p: QPainter, r: QRectF, data: list[float],
+                top: float, color: str) -> None:
+        if len(data) < 2:
+            return
+        # 按实际点数铺满宽度，刚打开时不至于缩成右侧一条竖线
+        step = r.width() / max(1, len(data) - 1)
+        pts = [QPointF(r.right() - (len(data) - 1 - i) * step,
+                       r.bottom() - min(v, top) / top * r.height())
+               for i, v in enumerate(data)]
+
+        poly = QPolygonF(pts + [QPointF(pts[-1].x(), r.bottom()),
+                                QPointF(pts[0].x(), r.bottom())])
+        fill = QColor(color)
+        fill.setAlpha(20)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fill)
+        p.drawPolygon(poly)
+
+        path = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            path.lineTo(pt)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(color), 2.2))
+        p.drawPath(path)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        full = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#14161a"))
+        p.drawRoundedRect(full, 12, 12)
+
+        r = QRectF(self.rect()).adjusted(10, 12, -48, -26)
+
+        peak = max([10.0] + self.bat + self.ad)
+        top = math.ceil(peak / 10.0) * 10.0
+        top = top if top >= 10 else 10.0
+
+        p.setPen(QPen(QColor("#262a33"), 1, Qt.PenStyle.DashLine))
+        for i in range(5):
+            y = r.bottom() - r.height() * i / 4
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(QColor("#5b616c"))
+            p.drawText(QRectF(r.right() + 6, y - 8, 40, 16),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                       f"{top * i / 4:.0f}W")
+            p.setPen(QPen(QColor("#262a33"), 1, Qt.PenStyle.DashLine))
+
+        self._series(p, r, self.ad, top, "#fbbf24")
+        self._series(p, r, self.bat, top, "#4db6ac")
+
+        if len(self.bat) < 2:
+            p.setPen(QColor("#5b616c"))
+            p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), "采样中…")
+
+        p.setPen(QColor("#5b616c"))
+        span = min(len(self.bat), self.HIST)
+        p.drawText(QRectF(r.left(), r.bottom() + 6, r.width(), 16),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                   f"← 最近 {span if span > 1 else 0} 秒")
+        p.end()
+
+
+# ---------------------------------------------------------------- 镜像上载
+class ImageDialog(QDialog):
+    """选 boot / dtbo 镜像：校验 Android 文件头后移入 /bootstore。"""
+
+    ROWS = (("boot", "boot_android.img", "恢复 boot_a"),
+            ("dtbo", "dtbo_android.img", "恢复 dtbo_a"))
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Android 镜像")
+        self.setObjectName("root")
+        self.setStyleSheet(QSS)
+        self.setMinimumWidth(560)
+        self.ok: dict[str, bool] = {"boot": False, "dtbo": False}
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+
+        title = QLabel("切换回 Android 需要两个镜像")
+        title.setObjectName("rowTitle")
+        lay.addWidget(title)
+        lay.addWidget(hint("选择后会校验 Android 文件头，再把文件移动到 /bootstore/。"
+                           "两个都就绪，首页的「切换到 Android」才会亮。", 2))
+
+        self.rows: dict[str, tuple[QLabel, QPushButton]] = {}
+        for key, fname, desc in self.ROWS:
+            frame, fl = card()
+            fl.setContentsMargins(14, 10, 14, 10)
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            box = QVBoxLayout()
+            box.setSpacing(2)
+            name = QLabel(fname)
+            name.setObjectName("metricSm")
+            box.addWidget(name)
+            box.addWidget(hint(f"{desc} → /bootstore/{fname}", 1))
+            row.addLayout(box, 1)
+
+            chip = QLabel("读取中…")
+            chip.setObjectName("chip")
+            row.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            btn = QPushButton("选择文件")
+            btn.setObjectName("ghost")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, k=key: self.pick(k))
+            row.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            fl.addLayout(row)
+            lay.addWidget(frame)
+            self.rows[key] = (chip, btn)
+
+        foot = QHBoxLayout()
+        self.tip = hint("", 1)
+        foot.addWidget(self.tip, 1)
+        close = QPushButton("关闭")
+        close.setObjectName("accent")
+        close.clicked.connect(self.accept)
+        foot.addWidget(close)
+        lay.addLayout(foot)
+
+        self.refresh_status()
+
+    def refresh_status(self) -> None:
+        rc, out = run_root("stage-status")
+        st: dict[str, str] = {}
+        for line in (out or "").splitlines():
+            k, _, v = line.partition("=")
+            st[k.strip()] = v.strip()
+
+        for key, _fname, _desc in self.ROWS:
+            raw = st.get(key, "missing")
+            chip, _btn = self.rows[key]
+            ready = raw.startswith("ok")
+            self.ok[key] = ready
+            size = raw.split()[1] if len(raw.split()) > 1 else ""
+            if ready and size.isdigit():
+                chip.setText(f"已就绪 · {int(size) / 1048576:.1f} MB")
+                chip.setStyleSheet("border-radius:13px;padding:6px 12px;"
+                                   "color:#4ade80;background:#14351c;")
+            elif ready:
+                chip.setText("已就绪")
+                chip.setStyleSheet("border-radius:13px;padding:6px 12px;"
+                                   "color:#4ade80;background:#14351c;")
+            else:
+                chip.setText("未就绪")
+                chip.setStyleSheet("border-radius:13px;padding:6px 12px;"
+                                   "color:#f87171;background:#3a1414;")
+        if rc != 0:
+            self.tip.setText("读不到 /bootstore（没挂载？）")
+        elif all(self.ok.values()):
+            self.tip.setText("两个镜像都就绪，可以回首页切换了。")
+        else:
+            missing = [k for k in ("boot", "dtbo") if not self.ok[k]]
+            self.tip.setText("还缺：" + "、".join(missing))
+
+    def pick(self, key: str) -> None:
+        start = "/sdcard/caihong" if os.path.isdir("/sdcard/caihong") else "/"
+        path, _ = QFileDialog.getOpenFileName(
+            self, f"选择 {key} 镜像", start, "镜像 (*.img);;所有文件 (*)")
+        if not path:
+            return
+        self.tip.setText(f"正在校验并移动 {os.path.basename(path)} …")
+        QApplication.processEvents()
+        rc, out = run_root("stage", key, path)
+        self.refresh_status()
+        if rc != 0:
+            warn(self, out)
+            return
+        QMessageBox.information(
+            self, f"{key} 已就绪",
+            f"{os.path.basename(path)} 已移入 /bootstore。\n\n"
+            + (out or "").strip()[:300])
+
+
+# ---------------------------------------------------------------- 主页
+class HomePage(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        # ---- hero：电量 + 功率 + 切 Android
+        hero, hl = card()
+        hero_row = QHBoxLayout()
+        hero_row.setSpacing(22)
+
+        left = QVBoxLayout()
+        left.setSpacing(2)
+        cap_title = QLabel("当前电量")
+        cap_title.setObjectName("cardTitle")
+        left.addWidget(cap_title)
+        self.cap = QLabel("—")
+        self.cap.setObjectName("hero")
+        left.addWidget(self.cap)
+        self.chip = QLabel("读取中…")
+        self.chip.setObjectName("chip")
+        self.chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        left.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignLeft)
+        left.addStretch(1)
+        hero_row.addLayout(left, 0)
+
+        sep = QFrame()
+        sep.setFixedWidth(1)
+        sep.setStyleSheet(f"background:{LINE};")
+        hero_row.addWidget(sep)
+
+        mid = QGridLayout()
+        mid.setHorizontalSpacing(26)
+        mid.setVerticalSpacing(2)
+        self.h_bat = QLabel("—")
+        self.h_bat.setObjectName("metric")
+        self.h_ad = QLabel("—")
+        self.h_ad.setObjectName("metric")
+        self.h_eta = QLabel("—")
+        self.h_eta.setObjectName("metricSm")
+        for col, (t, w) in enumerate((("电池侧", self.h_bat),
+                                      ("适配器侧", self.h_ad),
+                                      ("估计充满", self.h_eta))):
+            lb = QLabel(t)
+            lb.setObjectName("cardTitle")
+            mid.addWidget(lb, 0, col)
+            mid.addWidget(w, 1, col)
+            mid.setColumnStretch(col, 1)
+        hero_row.addLayout(mid, 1)
+
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        self.switcher = QPushButton("切换到 Android")
+        self.switcher.setObjectName("primary")
+        self.switcher.setMinimumHeight(62)
+        self.switcher.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.switcher.clicked.connect(self.on_switch)
+        self.switcher.setEnabled(False)
+        right.addWidget(self.switcher)
+
+        self.pick_btn = QPushButton("选择镜像…")
+        self.pick_btn.setObjectName("ghost")
+        self.pick_btn.setMinimumHeight(38)
+        self.pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pick_btn.clicked.connect(self.open_image_dialog)
+        right.addWidget(self.pick_btn)
+
+        self.switch_hint = QLabel("boot_a：读取中…")
+        self.switch_hint.setObjectName("hint")
+        self.switch_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right.addWidget(self.switch_hint)
+
+        self.img_hint = QLabel("镜像 boot ✗　dtbo ✗")
+        self.img_hint.setObjectName("hint")
+        self.img_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right.addWidget(self.img_hint)
+        hero_row.addLayout(right, 0)
+
+        hl.addLayout(hero_row)
+        self.h_proto = QLabel("正在读取充电协议…")
+        self.h_proto.setObjectName("hint")
+        self.h_proto.setWordWrap(True)
+        self.h_proto.setContentsMargins(2, 0, 0, 0)
+        hl.addWidget(self.h_proto)
+        hero.setMinimumHeight(152)
+        root.addWidget(hero)
+
+        # ---- 状态小卡片 3 × 3
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.metrics: dict[str, QLabel] = {}
+        cells = (("cpu", "CPU 频率"), ("temp", "CPU / GPU 温度"),
+                 ("bat_temp", "电池温度"), ("mem", "内存占用"),
+                 ("net", "网络"), ("light", "屏幕背光"),
+                 ("clock", "系统时间"), ("uptime", "已运行"),
+                 ("kernel", "内核"))
+        for i, (key, title) in enumerate(cells):
+            f, lay = card(title)
+            f.setMinimumHeight(78)
+            v = QLabel("—")
+            v.setObjectName("metricSm")
+            v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            lay.addWidget(v)
+            self.metrics[key] = v
+            grid.addWidget(f, i // 3, i % 3)
+        root.addLayout(grid)
+
+        # ---- 功率曲线
+        chart_card, cl = card()
+        head = QLabel("功耗 / 充电功率（每 1 秒采样）　"
+                      "<span style='color:#4db6ac'>■</span> 电池侧　"
+                      "<span style='color:#fbbf24'>■</span> 适配器侧")
+        head.setObjectName("cardTitle")
+        cl.addWidget(head)
+        self.chart = PowerChart()
+        cl.addWidget(self.chart)
+        cl.addWidget(hint("电池侧为正表示放电功率，适配器侧为输入功率；"
+                          "旁路供电时电池侧应接近 0。", 1))
+        root.addWidget(chart_card, 1)
+
+        QTimer.singleShot(800, self.update_switch_hint)
+        QTimer.singleShot(1200, self.refresh_images)
+
+    # ---- 读数 ----
+    def _eta(self) -> str:
+        cap = num(f"{BAT}/capacity")
+        watt = battery()["watt"]
+        if cap is None or watt <= 0.05:
+            return "—"
+        full = num(f"{BAT}/energy_full")
+        if full:
+            remain_wh = full * (100 - cap) / 100 / 1e6
+        else:
+            full_ah = num(f"{BAT}/charge_full")
+            volt = battery()["volt"] or 4.2
+            if not full_ah:
+                return "—"
+            remain_wh = full_ah * (100 - cap) / 100 / 1e6 * volt
+        minutes = remain_wh / watt * 60
+        if minutes < 1:
+            return "即将充满"
+        if minutes >= 100:
+            return f"{minutes / 60:.1f} 小时"
+        return f"{minutes:.0f} 分钟"
+
+    def refresh(self, sample: bool = True) -> None:
+        cap = read(f"{BAT}/capacity")
+        self.cap.setText(f"{cap}%" if cap.isdigit() else "—")
+
+        state, proto = protocol()
+        text, fg, bg = STATES[state]
+        self.chip.setText(text)
+        self.chip.setStyleSheet(
+            f"border-radius:13px;padding:6px 14px;font-size:14px;font-weight:600;"
+            f"color:{fg};background:{bg};")
+        self.h_proto.setText(proto)
+
+        bat = battery()
+        self.h_bat.setText(fmt_w(bat["watt"]))
+        online = read(f"{USB}/online") == "1"
+        ch = charger()
+        self.h_ad.setText(fmt_w(ch["watt"]) if online else "未接入")
+        self.h_eta.setText(self._eta() if online else "—")
+
+        t = temps()
+        self.metrics["cpu"].setText(cpu_ghz())
+        self.metrics["temp"].setText(
+            f"{t.get('cpu', 0):.1f} / {t.get('gpu', 0):.1f} °C"
+            if t else "读不到 thermal zone")
+        self.metrics["bat_temp"].setText(
+            f"{t.get('bat', 0):.1f} °C" if t.get("bat") else "-")
+        self.metrics["mem"].setText(mem_state())
+        self.metrics["net"].setText(net_state())
+
+        cur = num(f"{BL}/brightness")
+        mx = num(f"{BL}/max_brightness")
+        self.metrics["light"].setText(
+            f"{round(cur * 100 / mx)}%" if cur and mx else "-")
+
+        now = subprocess.run(["date", "+%m-%d %H:%M:%S"],
+                             capture_output=True, text=True).stdout.strip()
+        self.metrics["clock"].setText(now or "-")
+        self.metrics["uptime"].setText(read("/proc/uptime", "-").split()[0] + " s"
+                                       if read("/proc/uptime") != "-" else "-")
+        self.metrics["kernel"].setText(read("/proc/sys/kernel/osrelease"))
+
+        if sample:
+            self.chart.push(bat["watt"], ch["watt"] if online else 0.0, online)
+
+    # ---- 镜像 ----
+    def open_image_dialog(self) -> None:
+        dlg = ImageDialog(self)
+        dlg.exec()
+        self.refresh_images()
+
+    def refresh_images(self) -> None:
+        """查 /bootstore 两个镜像是否就绪，决定「切换到 Android」能不能点。"""
+        rc, out = run_root("stage-status")
+        st: dict[str, str] = {}
+        for line in (out or "").splitlines():
+            k, _, v = line.partition("=")
+            st[k.strip()] = v.strip()
+        self.boot_ok = st.get("boot", "missing").startswith("ok")
+        self.dtbo_ok = st.get("dtbo", "missing").startswith("ok")
+        ready = self.boot_ok and self.dtbo_ok
+
+        self.switcher.setEnabled(ready)
+        self.img_hint.setText(
+            f"镜像 boot {'✓' if self.boot_ok else '✗'}　"
+            f"dtbo {'✓' if self.dtbo_ok else '✗'}")
+        if ready:
+            self.pick_btn.setText("镜像已就绪 · 重新选择")
+        else:
+            miss = 2 - (self.boot_ok + self.dtbo_ok)
+            self.pick_btn.setText(f"选择镜像…（还缺 {miss} 个）")
+
+    # ---- 切到 Android ----
+    def update_switch_hint(self) -> None:
+        if not os.path.exists(BOOTCTL):
+            self.switch_hint.setText(f"缺少 {BOOTCTL}")
+            return
+        rc, out = run_prog_root(BOOTCTL, "status", "--short", timeout=30)
+        if rc != 0:
+            self.switch_hint.setText("boot_a：读取失败")
+            return
+        line = (out.strip().splitlines() or [""])[0]
+        parts = line.split("|")
+        role = {"android": "Android", "linux": "Ubuntu"}.get(parts[0], "未识别")
+        backups = "缺失"
+        for part in parts[1:]:
+            if part.startswith("backups="):
+                backups = "就绪" if part.endswith("ok") else "缺失"
+        self.switch_hint.setText(f"boot_a：{role} · 备份：{backups}")
+
+    def on_switch(self) -> None:
+        if not (getattr(self, "boot_ok", False) and getattr(self, "dtbo_ok", False)):
+            QMessageBox.warning(self, "镜像未就绪",
+                                "先在「选择镜像…」里把 boot_android.img 和 "
+                                "dtbo_android.img 都放好。")
+            return
+        if not os.path.exists(BOOTCTL):
+            QMessageBox.warning(self, "找不到后端",
+                                f"缺少 {BOOTCTL}（由 caihong-boot 包提供）")
+            return
+        rc, out = run_prog_root(BOOTCTL, "status", "--short", timeout=30)
+        if rc != 0:
+            warn(self, out)
+            return
+        parts = (out.strip().splitlines() or [""])[0].split("|")
+        role = parts[0]
+        if not any(p == "backups=ok" for p in parts[1:]):
+            QMessageBox.warning(
+                self, "备份不全",
+                "缺少 /bootstore/boot_android.img 或 dtbo_android.img。\n\n"
+                "请先在 Android 侧的「caihong 双系统」里完成一次刷入，"
+                "再把 /sdcard/caihong/ 里的两个备份拷到 Linux 的 /bootstore/。")
+            return
+        extra = "\nboot_a 现在已经是 Android，仍会按备份重刷一遍再重启。" if role == "android" else ""
+        ans = QMessageBox.question(
+            self, "切换到 Android",
+            "会把 boot_a 还原成 Android、dtbo_a 还原成 Android 备份，然后立即重启。"
+            + extra + "\n\n确定切换？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.switcher.setText("正在还原…")
+        self.switcher.setEnabled(False)
+        QApplication.processEvents()
+        rc, out = run_prog_root(BOOTCTL, "to-android", timeout=300)
+        self.switcher.setText("切换到 Android")
+        self.switcher.setEnabled(True)
+        self.update_switch_hint()
+        if rc != 0:
+            warn(self, out)
+            return
+        QMessageBox.information(self, "已写入",
+                                (out.strip() or "boot_a 已还原为 Android") + "\n\n即将重启…")
+
+
+# ---------------------------------------------------------------- 控制
+# ---------------------------------------------------------------- 自绘控件
+class Switch(QAbstractButton):
+    """胶囊开关：轨道 + 滑块，带 140ms 位移动画。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(60, 32)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pos = 0.0
+        self._ok = True
+        self._anim = QPropertyAnimation(self, b"pos", self)
+        self._anim.setDuration(140)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.toggled.connect(self._slide)
+
+    def _get_pos(self) -> float:
+        return self._pos
+
+    def _set_pos(self, v: float) -> None:
+        self._pos = max(0.0, min(1.0, v))
+        self.update()
+
+    pos = pyqtProperty(float, _get_pos, _set_pos)
+
+    def _slide(self, on: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+
+    def set_state(self, on: bool, animate: bool = False) -> None:
+        """外部同步用：默认不触发 toggled，也不播动画。"""
+        blocked = self.blockSignals(True)
+        self.setChecked(on)
+        self.blockSignals(blocked)
+        if not animate:
+            self._anim.stop()
+            self._set_pos(1.0 if on else 0.0)
+
+    def set_busy(self, busy: bool) -> None:
+        self._ok = not busy
+        self.setEnabled(not busy)
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        t = self._pos
+        off = QColor("#3a4050")
+        on = QColor("#3b82f6")
+        if not self._ok:
+            off, on = QColor("#2c3038"), QColor("#2b3550")
+        track = QColor(
+            int(off.red() + (on.red() - off.red()) * t),
+            int(off.green() + (on.green() - off.green()) * t),
+            int(off.blue() + (on.blue() - off.blue()) * t),
+        )
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+
+        d = self.height() - 8
+        x = 4 + t * (self.width() - 8 - d)
+        p.setBrush(QColor("#ffffff") if self._ok else QColor("#8a93a8"))
+        p.drawEllipse(QRectF(x, 4, d, d))
+        p.end()
+
+    def mousePressEvent(self, e) -> None:
+        if self._ok:
+            super().mousePressEvent(e)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSizeHint()
+
+    def minimumSizeHint(self):  # noqa: N802
+        from PyQt6.QtCore import QSize
+        return QSize(60, 32)
+
+
+class Segmented(QWidget):
+    """分段选择器：一条胶囊轨道，选中块滑动过去，替代三个大灰按钮。"""
+
+    changed = pyqtSignal(str)
+
+    def __init__(self, items: tuple[tuple[str, str, str], ...],
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.items = list(items)
+        self.setFixedHeight(66)
+        self.setMinimumWidth(240)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._idx = 0
+        self._x = 0.0
+        self._anim = QPropertyAnimation(self, b"x", self)
+        self._anim.setDuration(170)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_x(self) -> float:
+        return self._x
+
+    def _set_x(self, v: float) -> None:
+        self._x = v
+        self.update()
+
+    x = pyqtProperty(float, _get_x, _set_x)
+
+    def set_index(self, idx: int, emit: bool = False) -> None:
+        idx = max(0, min(len(self.items) - 1, idx))
+        if idx == self._idx and self._x == float(idx):
+            return
+        self._idx = idx
+        self._anim.stop()
+        self._anim.setStartValue(self._x)
+        self._anim.setEndValue(float(idx))
+        self._anim.start()
+        if emit:
+            self.changed.emit(self.items[idx][0])
+
+    def current_key(self) -> str:
+        return self.items[self._idx][0]
+
+    def set_sub(self, idx: int, sub: str) -> None:
+        """改某一档的副标题（用来实时显示该档当前的 CPU/GPU 上限）。"""
+        if 0 <= idx < len(self.items):
+            key, title, _old = self.items[idx]
+            self.items[idx] = (key, title, sub)
+            self.update()
+
+    def _hit(self, x: float) -> int:
+        pad = 4.0
+        seg = (self.width() - pad * 2) / max(1, len(self.items))
+        return max(0, min(len(self.items) - 1, int((x - pad) // seg)))
+
+    def mousePressEvent(self, e) -> None:
+        self.set_index(self._hit(e.position().x()), emit=True)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#16181d"))
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+
+        pad = 4.0
+        seg = (r.width() - pad * 2) / max(1, len(self.items))
+        hx = r.left() + pad + self._x * seg
+        hi = QRectF(hx + 1, r.top() + pad, seg - 2, r.height() - pad * 2)
+        p.setBrush(QColor("#3b82f6"))
+        p.drawRoundedRect(hi, hi.height() / 2, hi.height() / 2)
+
+        for i, (_key, title, sub) in enumerate(self.items):
+            cell = QRectF(r.left() + pad + i * seg, r.top(), seg, r.height())
+            sel = i == self._idx
+            p.setPen(QColor("#ffffff") if sel else QColor("#cfd3da"))
+            f = QFont(self.font())
+            base = f.pixelSize() if f.pixelSize() > 0 else 14
+            f.setPixelSize(base)
+            f.setWeight(QFont.Weight.DemiBold if sel else QFont.Weight.Normal)
+            p.setFont(f)
+            p.drawText(cell.adjusted(0, 6, 0, -22),
+                       int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+                       title)
+            p.setPen(QColor("#dbeafe") if sel else QColor("#7d838f"))
+            f2 = QFont(self.font())
+            f2.setPixelSize(max(9, base - 3))
+            p.setFont(f2)
+            p.drawText(cell.adjusted(0, 28, 0, -8),
+                       int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+                       sub)
+        p.end()
+
+class NavBar(QWidget):
+    """自绘分页栏：和底部胶囊同一圆角半径，选中块内缩 4px、圆角 = 内高一半。"""
+
+    changed = pyqtSignal(int)
+
+    def __init__(self, items: tuple[str, ...], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.items = list(items)
+        self.idx = 0
+        self._x = 0.0
+        self.setFixedSize(96 * len(self.items) + 10, 46)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._anim = QPropertyAnimation(self, b"x", self)
+        self._anim.setDuration(180)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_x(self) -> float:
+        return self._x
+
+    def _set_x(self, v: float) -> None:
+        self._x = v
+        self.update()
+
+    x = pyqtProperty(float, _get_x, _set_x)
+
+    def set_index(self, idx: int, emit: bool = False) -> None:
+        idx = max(0, min(len(self.items) - 1, idx))
+        if idx == self.idx and self._x == float(idx):
+            return
+        self.idx = idx
+        self._anim.stop()
+        self._anim.setStartValue(self._x)
+        self._anim.setEndValue(float(idx))
+        self._anim.start()
+        if emit:
+            self.changed.emit(idx)
+
+    def _hit(self, x: float) -> int:
+        pad = 5.0
+        seg = (self.width() - pad * 2) / max(1, len(self.items))
+        return max(0, min(len(self.items) - 1, int((x - pad) // seg)))
+
+    def mousePressEvent(self, e) -> None:
+        self.set_index(self._hit(e.position().x()), emit=True)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        rad = r.height() / 2
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#23262e"))
+        p.drawRoundedRect(r, rad, rad)
+
+        pad = 5.0
+        seg = (r.width() - pad * 2) / max(1, len(self.items))
+        hx = r.left() + pad + self._x * seg
+        hi = QRectF(hx, r.top() + pad, seg - pad * 2, r.height() - pad * 2)
+        p.setBrush(QColor("#3b82f6"))
+        p.drawRoundedRect(hi, hi.height() / 2, hi.height() / 2)
+
+        for i, name in enumerate(self.items):
+            cell = QRectF(r.left() + pad + i * seg, r.top(), seg, r.height())
+            sel = i == self.idx
+            f = QFont(self.font())
+            base = f.pixelSize() if f.pixelSize() > 0 else 14
+            f.setPixelSize(base)
+            f.setWeight(QFont.Weight.DemiBold if sel else QFont.Weight.Normal)
+            p.setFont(f)
+            p.setPen(QColor("#ffffff") if sel else QColor("#9aa0a6"))
+            p.drawText(cell, int(Qt.AlignmentFlag.AlignCenter), name)
+        p.end()
+
+
+class ControlPage(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        grid = QGridLayout()
+        grid.setSpacing(12)
+
+        # ---- 供电：一行一开关，右侧独立控件
+        box1, l1 = card("供电")
+        l1.addStretch(1)
+        row1 = QHBoxLayout()
+        row1.setSpacing(16)
+        t1 = QVBoxLayout()
+        t1.setSpacing(3)
+        n1 = QLabel("旁路供电")
+        n1.setObjectName("rowTitle")
+        t1.addWidget(n1)
+        t1.addWidget(hint("直接由适配器供电、不给电池充电，发热明显下降；"
+                          "开着时驱动会取消 VOOC / PPS 会话。", 2))
+        row1.addLayout(t1, 1)
+        self.bypass = Switch()
+        self.bypass.toggled.connect(self.on_bypass)
+        row1.addWidget(self.bypass, 0, Qt.AlignmentFlag.AlignVCenter)
+        l1.addLayout(row1)
+
+        sep = QFrame()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background:#2c3038;")
+        l1.addWidget(sep)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(16)
+        t2 = QVBoxLayout()
+        t2.setSpacing(3)
+        n2 = QLabel("快充")
+        n2.setObjectName("rowTitle")
+        t2.addWidget(n2)
+        self.sup_hint = hint("自动关闭旁路，随后拔插一次数据线触发握手。", 2)
+        t2.addWidget(self.sup_hint)
+        row2.addLayout(t2, 1)
+        self.fast = QPushButton("快充")
+        self.fast.setObjectName("soft")
+        self.fast.setMinimumWidth(150)
+        self.fast.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fast.clicked.connect(self.on_fast)
+        row2.addWidget(self.fast, 0, Qt.AlignmentFlag.AlignVCenter)
+        l1.addLayout(row2)
+
+        sep2 = QFrame()
+        sep2.setFixedHeight(1)
+        sep2.setStyleSheet("background:#2c3038;")
+        l1.addWidget(sep2)
+        self.cur_line = QLabel("当前：读取中…")
+        self.cur_line.setObjectName("hint")
+        self.cur_line.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        l1.addWidget(self.cur_line)
+        l1.addStretch(1)
+        grid.addWidget(box1, 0, 0)
+
+        # ---- 充电上限
+        box2, l2 = card("充电上限")
+        l2.addStretch(1)
+        self.limit_label = QLabel("充到 100%")
+        self.limit_label.setObjectName("value")
+        self.limit_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        l2.addWidget(self.limit_label)
+
+        self.limit = QSlider(Qt.Orientation.Horizontal)
+        self.limit.setRange(50, 100)
+        self.limit.setSingleStep(5)
+        self.limit.setMinimumHeight(34)
+        self.limit.valueChanged.connect(
+            lambda v: self.limit_label.setText(f"充到 {v}%"))
+        l2.addWidget(self.limit)
+
+        ticks = QHBoxLayout()
+        ticks.setContentsMargins(6, 0, 6, 0)
+        for text in ("50", "60", "70", "80", "90", "100"):
+            t = QLabel(text)
+            t.setObjectName("hint")
+            t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ticks.addWidget(t)
+        l2.addLayout(ticks)
+
+        lrow = QHBoxLayout()
+        lrow.addStretch(1)
+        self.apply_btn = QPushButton("应用上限")
+        self.apply_btn.setObjectName("accent")
+        self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_btn.clicked.connect(self.on_limit)
+        lrow.addWidget(self.apply_btn)
+        lrow.addStretch(1)
+        l2.addLayout(lrow)
+        l2.addStretch(1)
+        grid.addWidget(box2, 0, 1)
+
+        # ---- 电源档位：三档 + 每档自定义 CPU/GPU 上限与 boost
+        box3, l3 = card("电源档位（每档可单独设定上限，切换时即时生效）")
+        prow = QHBoxLayout()
+        prow.setSpacing(20)
+
+        pleft = QVBoxLayout()
+        pleft.setSpacing(8)
+        self.seg = Segmented(PROFILES)
+        self.seg.setFixedWidth(430)
+        self.seg.changed.connect(self.on_profile_pick)
+        pleft.addWidget(self.seg)
+        self.freq = hint("频率上限：读取中…", 1)
+        self.freq.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        pleft.addWidget(self.freq)
+        pleft.addStretch(1)
+        prow.addLayout(pleft, 0)
+
+        pright = QGridLayout()
+        pright.setHorizontalSpacing(12)
+        pright.setVerticalSpacing(10)
+
+        self.cpu_val = QLabel("—")
+        self.gpu_val = QLabel("—")
+        for v in (self.cpu_val, self.gpu_val):
+            v.setObjectName("metricSm")
+            v.setFixedWidth(52)
+            v.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.cpu_slider = QSlider(Qt.Orientation.Horizontal)
+        self.gpu_slider = QSlider(Qt.Orientation.Horizontal)
+        for sl in (self.cpu_slider, self.gpu_slider):
+            sl.setRange(0, 100)
+            sl.setSingleStep(5)
+            sl.setMinimumHeight(30)
+            sl.setMinimumWidth(260)
+
+        lab_cpu = QLabel("CPU 上限")
+        lab_cpu.setObjectName("rowTitle")
+        lab_gpu = QLabel("GPU 上限")
+        lab_gpu.setObjectName("rowTitle")
+        pright.addWidget(lab_cpu, 0, 0)
+        pright.addWidget(self.cpu_slider, 0, 1)
+        pright.addWidget(self.cpu_val, 0, 2)
+        pright.addWidget(lab_gpu, 1, 0)
+        pright.addWidget(self.gpu_slider, 1, 1)
+        pright.addWidget(self.gpu_val, 1, 2)
+        pright.setColumnStretch(1, 1)
+
+        brow2 = QHBoxLayout()
+        brow2.setSpacing(10)
+        self.boost_sw = Switch()
+        brow2.addWidget(self.boost_sw)
+        boost_lab = QLabel("boost（放开单核爆发频率）")
+        boost_lab.setObjectName("hint")
+        brow2.addWidget(boost_lab)
+        brow2.addStretch(1)
+        self.apply_profile_btn = QPushButton("立即应用")
+        self.apply_profile_btn.setObjectName("accent")
+        self.apply_profile_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_profile_btn.clicked.connect(self.on_apply_profile)
+        brow2.addWidget(self.apply_profile_btn)
+        pright.addLayout(brow2, 2, 0, 1, 3)
+
+        prow.addLayout(pright, 1)
+        l3.addLayout(prow)
+        l3.addWidget(hint("百分比按 cpuinfo_max_freq / GPU 最大频率折算，取不高于该值的可用频点；"
+                          "低于最低频点时按最低档。写入是即时的，重启后要恢复需要在开机时再跑一次 "
+                          "profile-restore。", 2))
+        grid.addWidget(box3, 1, 0, 1, 2)
+
+        # ---- 背光
+        box4, l4 = card("屏幕背光")
+        bhead = QHBoxLayout()
+        self.label = QLabel("读取中…")
+        self.label.setObjectName("value")
+        bhead.addWidget(self.label)
+        bhead.addStretch(1)
+        self.bright_btn = QPushButton("应用亮度")
+        self.bright_btn.setObjectName("accent")
+        self.bright_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bright_btn.clicked.connect(self.on_brightness)
+        bhead.addWidget(self.bright_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        l4.addLayout(bhead)
+
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(1, 100)
+        self.slider.setMinimumHeight(34)
+        self.slider.valueChanged.connect(lambda v: self.label.setText(f"{v}%"))
+        l4.addWidget(self.slider)
+        l4.addWidget(hint("直接写 ktz8866，不经过 PowerDevil；自动亮度默认关闭。", 2))
+        l4.addStretch(1)
+        grid.addWidget(box4, 2, 0, 1, 2)
+
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 0)
+        grid.setRowStretch(2, 0)
+        root.addLayout(grid, 1)
+
+        self.notice = QLabel()
+        self.notice.setObjectName("warnText")
+        self.notice.setWordWrap(True)
+        self.notice.hide()
+        root.addWidget(self.notice)
+
+        self._dirty_light = False
+        self.slider.valueChanged.connect(self._mark_dirty)
+
+        # 三档配置：启动后异步读一次（pkexec 可能要弹认证，别卡住首帧）
+        self.cfg: dict[str, dict[str, int]] = {}
+        self._key = "balanced"
+        self._loaded = False
+        self.cpu_slider.valueChanged.connect(self._on_limit_changed)
+        self.gpu_slider.valueChanged.connect(self._on_limit_changed)
+        self.boost_sw.toggled.connect(lambda _on: self._on_limit_changed())
+        QTimer.singleShot(400, self.load_cfg)
+
+    def _mark_dirty(self, _v: int) -> None:
+        self._dirty_light = True
+
+    # ---- 读数 ----
+    def refresh(self) -> None:
+        state, proto = protocol()
+        bypass_on = state == "bypass"
+        try:
+            self.cur_line.setText(f"当前：{STATES[state][0]}　·　{proto}　·　"
+                                  f"电池 {fmt_w(battery()['watt'])}")
+        except Exception:
+            self.cur_line.setText(f"当前：{STATES[state][0]}")
+        self.bypass.set_state(bypass_on)
+
+        end = num(f"{BAT}/charge_control_end_threshold")
+        if end:
+            self.limit.blockSignals(True)
+            self.limit.setValue(end)
+            self.limit_label.setText(f"充到 {end}%")
+            self.limit.blockSignals(False)
+
+        if bypass_on:
+            self.sup_hint.setStyleSheet("color:#fbbf24;font-size:12px;")
+            self.sup_hint.setText("旁路开着时不能快充：先关旁路，再拔插数据线。")
+            self.fast.setText("关旁路并快充")
+        else:
+            self.sup_hint.setStyleSheet("")
+            self.sup_hint.setText("自动关闭旁路，随后拔插一次数据线触发握手。")
+            self.fast.setText("快充")
+
+        if not self._loaded:
+            cur_profile = read_profile()
+            keys = [k for k, _n, _d in PROFILES]
+            if cur_profile in keys:
+                self._key = cur_profile
+                self._load(cur_profile)
+
+        parts = []
+        policies = "/sys/devices/system/cpu/cpufreq"
+        if os.path.isdir(policies):
+            for policy in sorted(os.listdir(policies)):
+                if not policy.startswith("policy"):
+                    continue
+                mx = num(f"{policies}/{policy}/scaling_max_freq")
+                hr = num(f"{policies}/{policy}/cpuinfo_max_freq")
+                if mx and hr:
+                    parts.append(f"{policy} {mx / 1e6:.2f}/{hr / 1e6:.2f} GHz")
+        boost = read("/sys/devices/system/cpu/cpufreq/boost")
+        gpu = num("/sys/class/devfreq/3d00000.gpu/max_freq")
+        if gpu:
+            parts.append(f"GPU {gpu / 1e6:.2f} GHz")
+        if boost != "-":
+            parts.append(f"boost={boost}")
+        self.freq.setText("频率上限：" + ("　".join(parts) if parts else "读不到 cpufreq 节点"))
+
+        cur = num(f"{BL}/brightness")
+        mx = num(f"{BL}/max_brightness")
+        if cur and mx and not self._dirty_light:
+            pct = max(1, min(100, round(cur * 100 / mx)))
+            self.slider.blockSignals(True)
+            self.slider.setValue(pct)
+            self.slider.blockSignals(False)
+            self.label.setText(f"{pct}%")
+
+    # ---- 动作 ----
+    def on_bypass(self, checked: bool) -> None:
+        want = "on" if checked else "off"
+        self.bypass.set_busy(True)
+        QApplication.processEvents()
+        rc, out = run_root("bypass", want)
+        self.bypass.set_busy(False)
+        if rc != 0:
+            warn(self, out)
+            self.bypass.set_state(not checked, animate=True)
+        elif want == "on":
+            self.notice.setText("已开启旁路供电：电池不再充电，VOOC / PPS 快充同时被关闭。")
+            self.notice.show()
+        else:
+            self.notice.hide()
+        self.refresh()
+
+    def on_fast(self) -> None:
+        self.fast.setText("准备中…")
+        self.fast.setEnabled(False)
+        QApplication.processEvents()
+        rc, out = run_root("fast")
+        self.fast.setEnabled(True)
+        if rc != 0:
+            warn(self, out)
+            self.refresh()
+            return
+        self.notice.setText("已关闭旁路供电。请拔下数据线，等 2 秒后重新插入 —— "
+                            "VOOC / PPS 握手只在插入时触发。")
+        self.notice.show()
+        QMessageBox.information(
+            self, "需要重新插拔",
+            "旁路供电已关闭。\n\n请拔下数据线，等 2 秒后重新插入，\n"
+            "快充握手只在插拔时触发。")
+        self.refresh()
+
+    def on_limit(self) -> None:
+        self.apply_btn.setText("写入中…")
+        self.apply_btn.setEnabled(False)
+        QApplication.processEvents()
+        rc, out = run_root("limit", str(self.limit.value()))
+        self.apply_btn.setText("应用上限")
+        self.apply_btn.setEnabled(True)
+        if rc != 0:
+            warn(self, out)
+        self.refresh()
+
+    # ---- 档位配置（CPU / GPU 上限 + boost，按档独立保存）----
+    def load_cfg(self) -> None:
+        rc, out = run_root("profile-get")
+        if rc != 0:
+            return
+        lines = (out or "").strip().splitlines()
+        active = "balanced"
+        body = out or ""
+        if lines and lines[0].startswith("active="):
+            active = lines[0].split("=", 1)[1].strip() or "balanced"
+            body = "\n".join(lines[1:])
+        try:
+            cfg = json.loads(body)
+        except Exception:
+            return
+        if not isinstance(cfg, dict) or not cfg:
+            return
+        self.cfg = {k: v for k, v in cfg.items() if isinstance(v, dict)}
+        keys = [k for k, _n, _d in PROFILES]
+        self._key = active if active in keys else "balanced"
+        self._loaded = True
+        self._load(self._key)
+        self._refresh_subs()
+
+    def _refresh_subs(self) -> None:
+        """把每档当前的 CPU/GPU 上限写回分段控件的副标题。"""
+        for i, (key, _n, _d) in enumerate(PROFILES):
+            v = self.cfg.get(key)
+            if not v:
+                continue
+            self.seg.set_sub(i, f"CPU {v.get('cpu', 0)}% / GPU {v.get('gpu', 0)}%")
+
+    def _on_limit_changed(self, _v: int = 0) -> None:
+        self.cpu_val.setText(f"{self.cpu_slider.value()}%")
+        self.gpu_val.setText(f"{self.gpu_slider.value()}%")
+        self.cfg[self._key] = {"cpu": self.cpu_slider.value(),
+                               "gpu": self.gpu_slider.value(),
+                               "boost": 1 if self.boost_sw.isChecked() else 0}
+        self._refresh_subs()
+
+    def _load(self, key: str) -> None:
+        keys = [k for k, _n, _d in PROFILES]
+        default = {"power-saver": {"cpu": 30, "gpu": 50, "boost": 0},
+                   "balanced": {"cpu": 60, "gpu": 80, "boost": 0},
+                   "performance": {"cpu": 100, "gpu": 100, "boost": 1}}[key]
+        v = self.cfg.get(key) or default
+        for w, val in ((self.cpu_slider, int(v.get("cpu", default["cpu"]))),
+                       (self.gpu_slider, int(v.get("gpu", default["gpu"])))):
+            w.blockSignals(True)
+            w.setValue(max(0, min(100, val)))
+            w.blockSignals(False)
+        self.boost_sw.set_state(bool(v.get("boost", 0)))
+        self.cpu_val.setText(f"{self.cpu_slider.value()}%")
+        self.gpu_val.setText(f"{self.gpu_slider.value()}%")
+        self.cfg[key] = {"cpu": self.cpu_slider.value(),
+                         "gpu": self.gpu_slider.value(),
+                         "boost": 1 if self.boost_sw.isChecked() else 0}
+        self.seg.set_index(keys.index(key))
+
+    def on_profile_pick(self, key: str) -> None:
+        # 切档 = 显示这一档自己的设置，并立刻下发（同时写盘）
+        self._key = key
+        self._load(key)
+        self._apply(key)
+
+    def on_apply_profile(self) -> None:
+        self._apply(self._key)
+
+    def _apply(self, key: str) -> None:
+        v = self.cfg.get(key) or {"cpu": 60, "gpu": 80, "boost": 0}
+        self.apply_profile_btn.setText("应用中…")
+        self.apply_profile_btn.setEnabled(False)
+        QApplication.processEvents()
+        rc, out = run_root("profile-set", key, str(v["cpu"]), str(v["gpu"]),
+                           "1" if v.get("boost") else "0")
+        self.apply_profile_btn.setText("立即应用")
+        self.apply_profile_btn.setEnabled(True)
+        if rc != 0:
+            warn(self, out)
+            return
+        warns = [ln[5:].strip() for ln in (out or "").splitlines() if ln.startswith("warn=")]
+        if warns:
+            self.notice.setText("部分节点写入失败：" + "；".join(warns))
+            self.notice.show()
+        else:
+            self.notice.hide()
+        self.refresh()
+
+    def on_brightness(self) -> None:
+        self.bright_btn.setText("写入中…")
+        self.bright_btn.setEnabled(False)
+        QApplication.processEvents()
+        rc, out = run_root("brightness", str(self.slider.value()))
+        self.bright_btn.setText("应用亮度")
+        self.bright_btn.setEnabled(True)
+        if rc != 0:
+            warn(self, out)
+        self._dirty_light = False
+        self.refresh()
+
+
+def read_profile() -> str:
+    try:
+        p = subprocess.run(["powerprofilesctl", "get"], capture_output=True,
+                           text=True, timeout=5)
+        return (p.stdout or "").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+# ---------------------------------------------------------------- 纯色测试
+class ColorTestWindow(QWidget):
+    """全屏纯色，点一下换色，Esc 退出。用来找坏点 / 检查色斑。"""
+
+    COLORS = ("#ffffff", "#000000", "#ff0000", "#00ff00", "#0000ff",
+              "#808080", "#00ffff", "#ff00ff")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("屏幕纯色测试（点击换色，Esc 退出）")
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        self.idx = 0
+        self.setStyleSheet("background:#ffffff;")
+        self.setCursor(Qt.CursorShape.BlankCursor)
+        self.resize(2560, 1600)
+
+    def show_next(self) -> None:
+        color = self.COLORS[self.idx % len(self.COLORS)]
+        self.setStyleSheet(f"background:{color};")
+        self.idx += 1
+        self.showFullScreen()
+
+    def mousePressEvent(self, _e) -> None:
+        self.show_next()
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() == Qt.Key.Key_Escape:
+            self.close()
+        else:
+            self.show_next()
+
+
+# ---------------------------------------------------------------- 测试
+class TestPage(QWidget):
+    TESTS = (
+        ("输入设备", "cat /proc/bus/input/devices",
+         "内核认到的键盘 / 触摸 / 手写笔"),
+        ("USB / PCI", "lsusb; echo; lspci",
+         "看外设与总线是否齐全"),
+        ("热区温度", "grep . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp",
+         "每个传感器当前温度"),
+        ("电池详情", "upower -i $(upower -e | grep -i bat | head -1)",
+         "健康度 / 循环次数 / 能量"),
+        ("电池节点", "grep . /sys/class/power_supply/qcom-battmgr-bat/status "
+                     "/sys/class/power_supply/qcom-battmgr-bat/capacity "
+                     "/sys/class/power_supply/qcom-battmgr-bat/charge_behaviour",
+         "充电状态、电量、旁路开关"),
+        ("扬声器", "timeout 15 speaker-test -c 2 -t sine -f 440 -l 1",
+         "左右声道各响一次（需 alsa-utils）"),
+        ("麦克风", "timeout 6 arecord -f cd -t wav -d 4 /tmp/caihong-mic.wav "
+                   "&& ls -l /tmp/caihong-mic.wav",
+         "录 4 秒到 /tmp，看有没有波形数据"),
+        ("WiFi", "nmcli -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list",
+         "扫一遍周边热点"),
+        ("蓝牙", "bluetoothctl show; echo; bluetoothctl devices",
+         "控制器状态与已配对设备"),
+        ("音频拓扑", "wpctl status",
+         "PipeWire 认到的 sink / source"),
+        ("传感器", "timeout 6 monitor-sensor --accel",
+         "加速度计读数（6 秒）"),
+        ("CPU 压力", "timeout 14 sh -c 'n=$(nproc); i=0; "
+                     "while [ $i -lt $n ]; do yes > /dev/null & i=$((i+1)); done; "
+                     "sleep 10; pkill yes; echo 压测结束，看主页温度回落'",
+         "全核满载 10 秒"),
+        ("内核错误", "journalctl -k -p err -n 60 --no-pager",
+         "最近的 dmesg 级错误"),
+        ("磁盘", "df -h / /boot /bootstore 2>/dev/null; echo; lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT",
+         "分区占用与挂载"),
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.procs: list[QProcess] = []
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        grid_card, gl = card("硬件自检（点一下就跑，输出在下面）")
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        for i, (name, cmd, desc) in enumerate(self.TESTS):
+            b = QPushButton(name)
+            b.setObjectName("ghost")
+            b.setMinimumHeight(42)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(f"{desc}\n\n{cmd}")
+            b.clicked.connect(lambda _=False, c=cmd: self.run_cmd(c))
+            grid.addWidget(b, i // 5, i % 5)
+        gl.addLayout(grid)
+
+        extra = QHBoxLayout()
+        extra.setSpacing(8)
+        self.color_btn = QPushButton("屏幕纯色测试")
+        self.color_btn.setObjectName("ghost")
+        self.color_btn.clicked.connect(self.on_color)
+        extra.addWidget(self.color_btn)
+        cam = QPushButton("打开相机 (qcam)")
+        cam.setObjectName("ghost")
+        cam.clicked.connect(lambda: self.launch([CAMERA, "-r", "gles"], "相机"))
+        extra.addWidget(cam)
+        torch = QPushButton("手电筒 开/关")
+        torch.setObjectName("ghost")
+        torch.clicked.connect(lambda: self.launch([FLASHLIGHT, "toggle"], "手电筒"))
+        extra.addWidget(torch)
+        clear = QPushButton("清空输出")
+        clear.setObjectName("ghost")
+        clear.clicked.connect(lambda: self.out.clear())
+        extra.addWidget(clear)
+        extra.addStretch(1)
+        gl.addLayout(extra)
+        root.addWidget(grid_card)
+
+        self.out = QPlainTextEdit()
+        self.out.setReadOnly(True)
+        self.out.setMaximumBlockCount(4000)
+        self.out.setPlaceholderText("点上面的按钮开始测试，命令和输出都会打在这里。")
+        root.addWidget(self.out, 1)
+
+    def run_cmd(self, cmd: str) -> None:
+        self.out.appendPlainText(f"\n$ {cmd}")
+        p = QProcess(self)
+        p.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        p.readyReadStandardOutput.connect(lambda: self._drain(p))
+        p.finished.connect(lambda *_: self._drain(p))
+        p.finished.connect(lambda code, _s: self.out.appendPlainText(f"[结束 exit={code}]"))
+        p.start("sh", ["-c", cmd])
+        self.procs.append(p)
+        if len(self.procs) > 8:
+            self.procs = self.procs[-8:]
+
+    def _drain(self, p: QProcess) -> None:
+        data = bytes(p.readAllStandardOutput()).decode("utf-8", "replace")
+        if data:
+            self.out.appendPlainText(data.rstrip("\n"))
+
+    def on_color(self) -> None:
+        self.win = ColorTestWindow()
+        self.win.show_next()
+
+    def launch(self, argv: list[str], name: str) -> None:
+        if not os.path.exists(argv[0]):
+            QMessageBox.warning(self, "打不开", f"找不到 {argv[0]}")
+            return
+        try:
+            subprocess.Popen(argv, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            QMessageBox.warning(self, "打不开", f"{name}：{e}")
+
+
+# ---------------------------------------------------------------- 日志
+class LogPage(QWidget):
+    SOURCES = (
+        ("全部系统日志", "journalctl -f -n 200 --no-pager"),
+        ("内核消息", "journalctl -k -f -n 200 --no-pager"),
+        ("开机切换后端 (caihong-boot)", "journalctl -u caihong-boot-verify.service -f -n 200 --no-pager"),
+        ("手写笔 / 电源键", "journalctl -f -n 200 -g 'caihong-(pen|powerkey|keyboard)' --no-pager"),
+        ("背光 / 亮度", "journalctl -f -n 200 -g 'ktz8866|backlight' --no-pager"),
+        ("WiFi (ath12k)", "journalctl -k -f -n 200 -g ath12k --no-pager"),
+        ("音频 (ADSP / PipeWire)", "journalctl -f -n 200 -g 'adsp|pipewire|wireplumber' --no-pager"),
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.proc: QProcess | None = None
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        bar_card, bl = card("日志源")
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.source = QComboBox()
+        for name, _cmd in self.SOURCES:
+            self.source.addItem(name)
+        self.source.setMinimumWidth(240)
+        row.addWidget(self.source)
+
+        self.path = QLineEdit()
+        self.path.setPlaceholderText("或填一个日志文件路径，例如 /var/log/Xorg.0.log")
+        row.addWidget(self.path, 1)
+
+        self.toggle = QPushButton("开始监控")
+        self.toggle.setObjectName("toggle")
+        self.toggle.setCheckable(True)
+        self.toggle.setMinimumWidth(120)
+        self.toggle.clicked.connect(self.on_toggle)
+        row.addWidget(self.toggle)
+
+        clear = QPushButton("清空")
+        clear.setObjectName("ghost")
+        clear.clicked.connect(lambda: self.out.clear())
+        row.addWidget(clear)
+        bl.addLayout(row)
+        bl.addWidget(hint(
+            "监控开着会一直挂着 tail/journalctl 进程，持续刷界面有性能与耗电开销——"
+            "允许随时关；默认就是关的。"
+            "手写笔转右键、电源键这类脚本的日志都走 journal（-g 过滤脚本名），"
+            "也可以直接填文件路径 tail -F。", 3))
+        root.addWidget(bar_card)
+
+        self.out = QPlainTextEdit()
+        self.out.setReadOnly(True)
+        self.out.setMaximumBlockCount(6000)
+        self.out.setPlaceholderText("点「开始监控」后这里实时滚动。")
+        root.addWidget(self.out, 1)
+
+    def _command(self) -> str | None:
+        path = self.path.text().strip()
+        if path:
+            return f"tail -F -n 200 '{path}'"
+        idx = self.source.currentIndex()
+        if 0 <= idx < len(self.SOURCES):
+            return self.SOURCES[idx][1]
+        return None
+
+    def on_toggle(self) -> None:
+        if self.toggle.isChecked():
+            cmd = self._command()
+            if not cmd:
+                self.toggle.setChecked(False)
+                return
+            self.out.appendPlainText(f"$ {cmd}")
+            p = QProcess(self)
+            p.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            p.readyReadStandardOutput.connect(lambda: self._drain(p))
+            p.finished.connect(lambda *_: self._on_finished())
+            p.start("sh", ["-c", cmd])
+            self.proc = p
+            self.toggle.setText("停止监控")
+        else:
+            self._stop()
+
+    def _stop(self) -> None:
+        if self.proc is not None:
+            self.proc.terminate()
+            if not self.proc.waitForFinished(800):
+                self.proc.kill()
+            self.proc = None
+        self.toggle.setChecked(False)
+        self.toggle.setText("开始监控")
+
+    def _drain(self, p: QProcess) -> None:
+        data = bytes(p.readAllStandardOutput()).decode("utf-8", "replace")
+        if data:
+            self.out.appendPlainText(data.rstrip("\n"))
+
+    def _on_finished(self) -> None:
+        if self.proc is not None:
+            self.out.appendPlainText("[停] 日志源已结束")
+            self.proc = None
+            self.toggle.setChecked(False)
+            self.toggle.setText("开始监控")
+
+
+# ---------------------------------------------------------------- 主窗口
+class Center(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("root")
+        self.setWindowTitle("Caihong 控制中心")
+        self.setWindowIcon(QIcon.fromTheme("preferences-system"))
+        self.setStyleSheet(QSS)
+        self.resize(1240, 830)
+        self.setMinimumSize(1060, 720)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 14, 18, 16)
+        root.setSpacing(14)
+
+        # 顶部悬浮胶囊分页栏（自绘，选中块圆角与胶囊底一致）
+        self.nav = NavBar(("主页", "控制", "测试", "日志"))
+        self.stack = QStackedWidget()
+        self.nav.changed.connect(self.stack.setCurrentIndex)
+
+        wrap = QHBoxLayout()
+        wrap.addStretch(1)
+        wrap.addWidget(self.nav)
+        wrap.addStretch(1)
+        root.addLayout(wrap)
+
+        self.home = HomePage()
+        self.control = ControlPage()
+        self.test = TestPage()
+        self.logs = LogPage()
+        for w in (self.home, self.control, self.test, self.logs):
+            self.stack.addWidget(w)
+        root.addWidget(self.stack, 1)
+        self.stack.currentChanged.connect(self.sync_nav)
+
+        # 主页每秒采样画曲线；控制页 3 秒刷一次就够。
+        self.tick = 0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.on_tick)
+        self.timer.start(1000)
+        self.on_tick()
+
+    def sync_nav(self, idx: int) -> None:
+        """程序化换页时把分页栏的选中块也挪过去，并立即刷一次该页。"""
+        self.nav.set_index(idx)
+        self.refresh()
+
+    def on_tick(self) -> None:
+        self.tick += 1
+        idx = self.stack.currentIndex()
+        try:
+            if idx == 0:
+                self.home.refresh(sample=True)
+            elif idx == 1 and self.tick % 3 == 0:
+                self.control.refresh()
+        except Exception as e:  # 别让一次读节点失败把整个窗口打死
+            print(f"refresh({idx}) 失败: {e}", file=sys.stderr)
+
+    def refresh(self) -> None:
+        idx = self.stack.currentIndex()
+        try:
+            if idx == 0:
+                self.home.refresh(sample=True)
+                self.home.update_switch_hint()
+            elif idx == 1:
+                self.control.refresh()
+        except Exception as e:
+            print(f"refresh({idx}) 失败: {e}", file=sys.stderr)
+
+    def closeEvent(self, e) -> None:
+        self.logs._stop()
+        super().closeEvent(e)
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName("Caihong 控制中心")
+    w = Center()
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
