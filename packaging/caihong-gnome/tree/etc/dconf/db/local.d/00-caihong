@@ -1,0 +1,9 @@
+# caihong GNOME: dconf 系统默认值
+# 只放跨版本稳定的键，G5 再按需逐项加。
+
+[org/gnome/desktop/peripherals/touchpad]
+tap-to-click=true
+disable-while-typing=true
+
+[org/gnome/desktop/interface]
+enable-animations=true

@@ -7,5 +7,6 @@ Section: metapackages
 Priority: optional
 Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-gnome
 Description: caihong desktop metapackage (GNOME)
- Pulls in device support plus the GNOME desktop integration. caihong-gnome
- does not exist yet; this metapackage is the P5 target.
+ Pulls in device support plus the GNOME desktop integration. This is the
+ package the GNOME image installs; caihong-gnome provides the GDM config,
+ dconf defaults, and gschema overrides.

@@ -2,13 +2,17 @@
 set -e
 case "$1" in
 configure)
-    # GNOME 要能睡：把 caihong-kde 的 mask 全撤掉（幂等）
+    # GNOME 要能睡：把 caihong-kde 的 mask 全撕掉（幂等）
     systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
     systemctl --system daemon-reload || true
-    # 电源键交回 logind（短按 = 锁屏/熄屏，长按 = PMIC 强关）
-    mkdir -p /etc/caihong
-    printf '# GNOME 口径：服务不接管电源键\nmode=off\n' > /etc/caihong/powerkey.conf
-    chmod 0644 /etc/caihong/powerkey.conf
+    # 编译 dconf/gschema（tree/ 带来的配置不编译不生效）
+    if command -v glib-compile-schemas >/dev/null 2>&1; then
+        glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
+    fi
+    if command -v dconf >/dev/null 2>&1; then
+        dconf update >/dev/null 2>&1 || true
+    fi
+    # /etc/caihong/powerkey.conf 由 tree/ 提供（conffile），不再在这里生成
     systemctl try-restart caihong-powerkey.service >/dev/null 2>&1 || true
     ;;
 esac

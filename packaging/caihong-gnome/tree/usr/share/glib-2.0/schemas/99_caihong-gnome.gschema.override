@@ -1,0 +1,9 @@
+# caihong GNOME: gschema 覆盖
+# postinst 里跑 glib-compile-schemas 后生效
+
+[org.gnome.settings-daemon.plugins.power]
+sleep-inactive-ac-type='nothing'
+power-button-action='interactive'
+
+[org.gnome.desktop.session]
+idle-delay=uint32 300

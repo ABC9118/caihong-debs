@@ -50,6 +50,11 @@ caihong-kde	/usr/lib/aarch64-linux-gnu/qt6/plugins/powerdevil
 caihong-kde	/etc/skel/.config
 caihong-kde	/usr/share/plasma
 
+caihong-gnome	/etc/gdm3
+caihong-gnome	/etc/dconf
+caihong-gnome	/usr/share/glib-2.0/schemas
+caihong-gnome	/usr/share/gnome-shell
+
 caihong-im	/usr/local/bin/caihong-im-auto
 caihong-im	/usr/local/bin/caihong-pen-rightclick.py
 caihong-im	/usr/local/sbin/caihong-clean-pogo-kde
