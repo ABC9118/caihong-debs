@@ -1,5 +1,5 @@
 Package: caihong-boot
-Version: 0.1.0
+Version: 0.1.1
 Architecture: arm64
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
@@ -16,3 +16,6 @@ Description: boot-slot swap between Android and Ubuntu on caihong
  .
  Keeps an idempotent state file so a power loss mid-write can be told
  apart from a completed switch (caihong-boot resume / rollback).
+ .
+ 0.1.1: locate partitions through /dev/disk/by-partlabel first (Ubuntu
+ udev), then the Android by-name dirs, then lsblk by PARTLABEL.
