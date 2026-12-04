@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""caihong-display-mode —— 切换主显示器刷新率，走 mutter 的 D-Bus 接口。
+
+用法:
+    caihong-display-mode 90     # 切到最接近 90Hz 的档
+    caihong-display-mode 120
+    caihong-display-mode off    # 切回内核首选档（不改）
+
+为什么不用 xrandr：GNOME 跑的是 Wayland 会话，没有 xrandr；
+而改 ~/.config/monitors.xml 必须注销重登才生效。
+org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig 可以即时生效，
+method=3 会把结果写回 monitors.xml，重启后保持。
+
+被 caihong-ctl 以 pkexec 调用时，会话 bus 地址会被清掉，
+所以这里自己从 PKEXEC_UID / uid 1000 的 /run/user/<uid>/bus 推回来。
+"""
+import os
+import sys
+
+# 必须在 import gi 之前把会话 bus 补回来（pkexec 会清 env）
+if not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+    for uid in (os.environ.get('PKEXEC_UID'), '1000'):
+        if not uid:
+            continue
+        bus = f'/run/user/{uid}/bus'
+        if os.path.exists(bus):
+            os.environ['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + bus
+            os.environ.setdefault('XDG_RUNTIME_DIR', f'/run/user/{uid}')
+            break
+
+import gi  # noqa: E402
+
+gi.require_version('Gio', '2.0')
+gi.require_version('GLib', '2.0')
+from gi.repository import Gio, GLib  # noqa: E402
+
+DEST = 'org.gnome.Mutter.DisplayConfig'
+PATH = '/org/gnome/Mutter/DisplayConfig'
+IFACE = 'org.gnome.Mutter.DisplayConfig'
+METHOD_PERSISTENT = 3
+
+
+def die(msg, code=1):
+    print(msg, file=sys.stderr)
+    return code
+
+
+def main():
+    arg = sys.argv[1] if len(sys.argv) > 1 else '120'
+    if arg in ('off', 'keep', '0'):
+        return 0
+try:
+        want = float(arg)
+    except ValueError:
+        return die(f'刷新率参数不是数字: {arg}')
+
+    try:
+        proxy = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
+            DEST, PATH, IFACE, None)
+    except GLib.Error as e:
+        return die(f'拿不到 {DEST}: {e.message}')
+
+    try:
+        state = proxy.call_sync('GetCurrentState', None,
+                                Gio.DBusCallFlags.NONE, 5000, None).unpack()
+    except GLib.Error as e:
+        return die(f'GetCurrentState 失败: {e.message}')
+
+    serial, monitors, logical, _props = state
+    if not logical:
+        return die('没有逻辑显示器')
+
+    # connector -> [(mode_id, refresh)]
+    modes_by_conn = {}
+    for m in monitors:
+        conn = m[0]
+        for mode in m[4]:
+            modes_by_conn.setdefault(conn, []).append((mode[0], float(mode[3])))
+
+    new_logical = []
+    changed = 0
+    picks = []
+    for lm in logical:
+        x, y, scale, transform, primary, specs, _lp = lm
+        new_specs = []
+        for spec in specs:
+            conn, mid, vendor, product, mserial = spec
+            cands = modes_by_conn.get(conn) or []
+            if not cands:
+                new_specs.append((conn, mid, vendor, product, mserial))
+                continue
+            best_id, best_hz = min(cands, key=lambda t: abs(t[1] - want))
+            if best_id != mid:
+                changed += 1
+            picks.append((conn, best_hz))
+            new_specs.append((conn, best_id, vendor, product, mserial))
+        new_logical.append((x, y, scale, transform, bool(primary), new_specs, {}))
+
+    for conn, hz in picks:
+        print(f'{conn}: {hz:.2f} Hz')
+
+    if not changed:
+        print('已经是目标刷新率，无需变更')
+        return 0
+
+    try:
+        args = GLib.Variant(
+            '(uua(iiduba(ssss)a{sv})a{sv})',
+            (int(serial), METHOD_PERSISTENT, new_logical, {}))
+        proxy.call_sync('ApplyMonitorsConfig', args,
+                        Gio.DBusCallFlags.NONE, 8000, None)
+    except GLib.Error as e:
+        return die(f'ApplyMonitorsConfig 失败: {e.message}')
+
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
