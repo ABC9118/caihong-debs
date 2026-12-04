@@ -1,2 +1,9 @@
-# 桌面按钮免密切槽：只放行这一个命令，不给整条 sudo
-%sudo ALL=(root) NOPASSWD: /usr/bin/caihong-boot switch android, /usr/bin/caihong-boot status
+# 桌面按钮免密切槽：只放行 caihong-boot 的这几个子命令，不给整条 sudo
+%sudo ALL=(root) NOPASSWD: /usr/bin/caihong-boot status, \
+    /usr/bin/caihong-boot status --short, \
+    /usr/bin/caihong-boot to-android, \
+    /usr/bin/caihong-boot to-android --no-reboot, \
+    /usr/bin/caihong-boot to-linux, \
+    /usr/bin/caihong-boot resume, \
+    /usr/bin/caihong-boot rollback, \
+    /usr/bin/caihong-boot verify
