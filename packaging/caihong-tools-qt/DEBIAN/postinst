@@ -1,0 +1,26 @@
+#!/bin/sh
+set -e
+
+# git 里的文件只有 644/755 两档，从 tree/ 直接拷进来的新脚本会丢执行位，
+# 这里统一补一次。
+chmod_tools() {
+    for f in \
+        /usr/local/bin/caihong-ctl \
+        /usr/local/bin/caihong-display-mode \
+        /usr/local/bin/caihong-control-center; do
+        if [ -f "$f" ]; then
+            chmod 0755 "$f" 2>/dev/null || true
+        fi
+    done
+}
+
+case "$1" in
+configure)
+    chmod_tools
+    # display-mode 依赖会话 bus，控制中心以 pkexec 调 caihong-ctl 时
+    # 需要能推回 uid 1000 的 /run/user/1000/bus；确保存在就好，不强制启动。
+    ;;
+abort-upgrade|abort-remove|abort-deconfigure)
+    ;;
+esac
+exit 0
