@@ -5,9 +5,11 @@ UNITS="caihong-adbd caihong-audio-route caihong-autocharge caihong-backlight-def
  caihong-bluetooth-autostart caihong-boot-mark caihong-charge caihong-grow-rootfs \
  caihong-hardware-mac caihong-keyboard caihong-mark-boot-successful caihong-pen-button \
  caihong-wifi-regdom caihong-bluetooth-late-autostart.timer caihong-pen-autoconnect.timer \
- caihong-pen-charge.timer caihong-pen-pair.timer caihong-rtc-sync.timer"
+ caihong-pen-charge.timer caihong-pen-pair.timer caihong-rtc-sync.timer \
+ caihong-boot-init"
 
-GRAPHICAL_UNITS="caihong-backlight-restore caihong-clean-pogo-kde caihong-fix-kwin-brightness caihong-display-input"
+GRAPHICAL_UNITS="caihong-backlight-restore caihong-clean-pogo-kde caihong-fix-kwin-brightness \
+ caihong-display-input caihong-pwrkey-gnome"
 
 case "$1" in
 configure)
@@ -19,6 +21,11 @@ configure)
     done
     for u in $GRAPHICAL_UNITS; do
         systemctl enable "$u" >/dev/null 2>&1 || true
+    done
+
+    # tree/ 新建的脚本从 git 拷过来是 644，执行位在这里补
+    for f in /usr/local/bin/caihong-pwrkey-gnome.py /usr/local/bin/caihong-boot-init.sh; do
+        [ -f "$f" ] && chmod 0755 "$f" 2>/dev/null || true
     done
 
     # 自编 PPD 不再保留：只装 tuned profile，tuned 在就给个档位。
