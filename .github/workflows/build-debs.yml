@@ -339,6 +339,18 @@ jobs:
           tot=$(du -cb dist/*.deb | tail -1 | cut -f1)
           echo "deb 合计 $((tot / 1048576)) MiB（不含 boot 镜像）"
           [ "$tot" -gt 150000000 ] || { echo "::error::deb 合计不足 150 MiB，明显没抓到镜像内容"; fail=1; }
+          # tree/ 非空就必须真的有文件：caihong-gnome 这种镜像里没装过的包只能靠 tree 出包，
+          # 装配线一旦漏拷就会静默产出空壳。这条断言不依赖镜像里有 .list。
+          for d in packaging/*/; do
+            pkg=$(basename "$d")
+            [ -f "$d/DEBIAN/control" ] || continue
+            [ -d "$d/tree" ] || continue
+            [ -n "$(find "$d/tree" -type f -print -quit)" ] || continue
+            fn=$(ls dist/${pkg}_*.deb 2>/dev/null | head -1 || true)
+            [ -n "$fn" ] || { echo "::error::$pkg 的 tree/ 非空，但没有对应 deb"; fail=1; continue; }
+            nf=$(dpkg-deb -c "$fn" | grep -c '^-' || true)
+            [ "$nf" -gt 0 ] || { echo "::error::$pkg 的 tree/ 非空，但 deb 里 0 个文件"; fail=1; }
+          done
           exit $fail
 
       - name: 建 apt 树 + 签名
