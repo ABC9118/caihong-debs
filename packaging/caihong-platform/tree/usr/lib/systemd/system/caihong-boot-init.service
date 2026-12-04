@@ -1,0 +1,13 @@
+[Unit]
+Description=Caihong boot init (/bootstore dir, charge limit fallback)
+Documentation=file:///usr/local/bin/caihong-boot-init.sh
+After=multi-user.target caihong-autocharge.service
+# 排在 autocharge 后面，保证充电上限以本服务为准
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/caihong-boot-init.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
