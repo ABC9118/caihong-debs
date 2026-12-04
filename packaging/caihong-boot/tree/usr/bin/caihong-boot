@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
-"""caihong-boot —— Android / Ubuntu 槽位切换（带状态机与回滚）。
+"""caihong-boot —— Android / Ubuntu 切换（boot 槽互换，只动 A 槽）。
 
-设计约束（来自真机事故 2026-12）：
-  * 只动 boot_a/b 的内容 + GPT attribute 位，绝不碰 UFS boot LUN。
-  * 每次覆盖 boot_a 之前，先把现有内容 dd 到 bootstore 的 prev/ 并记 sha。
-  * state.json 先落盘再动手，"半路断电"能被 resume 认出来。
+设计（与 Android 侧 CaihongSwitcher 完全一致）：
+  * 只写 boot_a / dtbo_a 的内容，绝不改 GPT attribute，绝不碰 UFS boot LUN。
+    （SM8650 上 qbootctl -s 会走 gpt_utils_set_xbl_boot_partition() -> set_boot_lun()，
+      把 bBootLunEn 指错，设备直接落 fastboot，只能 9008。）
+  * 进 Android = 把 /bootstore/boot_android.img 写回 boot_a，
+              再把 /bootstore/dtbo_android.img 写回 dtbo_a。
+  * 进 Linux   = 把 Linux boot 写进 boot_a，并把 dtbo_a 整块清零。
+  * 动手之前先把当前 boot_a 备份到 state 目录并记 sha；state.json 先落盘再动手，
+    断电后 `caihong-boot resume` 能认出「切到一半」。
+
+镜像位置（Android 侧 CaihongSwitcher 生成，用户拷到 Linux 的 /bootstore/）：
+  /bootstore/boot_android.img    Android boot_a 备份
+  /bootstore/dtbo_android.img    Android dtbo_a 备份
+  /bootstore/boot_linux.img      Linux boot（可选，用于刷回 Linux）
 """
 import argparse
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -19,11 +28,17 @@ STATE_DIR = "/var/lib/caihong/bootctl"
 STATE = os.path.join(STATE_DIR, "state.json")
 PREV = os.path.join(STATE_DIR, "prev")
 KEEP_PREV = 2
-MOUNT = "/mnt/caihong"
-LABEL = "caihong"
-IMAGE = "/var/lib/caihong/boot/caihong-boot-linux.img"
-SLOTCTL = "/usr/local/bin/caihong-slotctl"
+
+BOOTSTORE = "/bootstore"
+ANDROID_BOOT = os.path.join(BOOTSTORE, "boot_android.img")
+ANDROID_DTBO = os.path.join(BOOTSTORE, "dtbo_android.img")
+LINUX_BOOT = os.path.join(BOOTSTORE, "boot_linux.img")
+LINUX_BOOT_FALLBACK = "/var/lib/caihong/boot/caihong-boot-linux.img"
+
 BYNAME = "/dev/block/by-name"
+BYNAME_ALT = "/dev/block/bootdevice/by-name"
+PROBE = 1 << 16          # 64 KB，足够覆盖 boot / dtbo 头
+TOLERANCE = 1 << 12      # 备份大小与分区大小允许 4 KB 误差
 
 
 def die(msg, code=1):
@@ -31,18 +46,18 @@ def die(msg, code=1):
     sys.exit(code)
 
 
-def run(cmd, check=True, capture=False):
+def run(cmd, check=True, capture=False, timeout=None):
     p = subprocess.run(cmd, shell=isinstance(cmd, str), check=False,
-                       capture_output=capture, text=True)
+                       capture_output=capture, text=True, timeout=timeout)
     if check and p.returncode != 0:
-        die(f"命令失败({p.returncode}): {cmd}\n{p.stderr or ''}")
+        die(f"命令失败({p.returncode}): {cmd}\n{(p.stderr or '').strip()}")
     return p
 
 
 def sha256(path, limit=None):
     h = hashlib.sha256()
+    left = limit
     with open(path, "rb") as f:
-        left = limit
         while True:
             n = 1 << 20 if left is None else min(1 << 20, left)
             if n <= 0:
@@ -54,6 +69,11 @@ def sha256(path, limit=None):
             if left is not None:
                 left -= len(b)
     return h.hexdigest()
+
+
+def read_head(path, size=PROBE):
+    with open(path, "rb") as f:
+        return f.read(size)
 
 
 def load_state():
@@ -74,121 +94,186 @@ def save_state(st):
     os.replace(tmp, STATE)
 
 
-def bootstore():
-    """返回 bootstore 挂载点；没挂就挂上。找不到直接报错（救援盘不在就别乱写）。"""
-    for line in open("/proc/mounts", encoding="utf-8"):
-        parts = line.split()
-        if len(parts) > 1 and parts[1] == MOUNT:
-            return MOUNT
-    p = run(["blkid", "-L", LABEL], check=False, capture=True)
-    dev = (p.stdout or "").strip()
-    if not dev:
-        die(f"找不到卷标为 {LABEL} 的 bootstore 分区，拒绝继续（请先在 Android/Linux 里挂载）")
-    os.makedirs(MOUNT, exist_ok=True)
-    run(["mount", dev, MOUNT])
-    return MOUNT
+def part(name):
+    """boot_a / dtbo_a 的块设备路径。"""
+    for base in (BYNAME, BYNAME_ALT):
+        p = os.path.join(base, name)
+        if os.path.exists(p):
+            return p
+    die(f"找不到 {name} 分区（{BYNAME} / {BYNAME_ALT}）")
 
 
-def boot_dev(slot):
-    d = os.path.join(BYNAME, f"boot_{slot}")
-    if not os.path.exists(d):
-        die(f"找不到 {d}")
-    return d
+def part_size(path):
+    p = run(["blockdev", "--getsize64", path], check=False, capture=True)
+    try:
+        return int((p.stdout or "0").strip())
+    except ValueError:
+        return 0
 
 
-def backup_boot_a(store):
-    """把当前 boot_a 原样存一份，返回 (路径, sha, 长度)。"""
+def linux_image():
+    return LINUX_BOOT if os.path.exists(LINUX_BOOT) else LINUX_BOOT_FALLBACK
+
+
+def role_of_boot_a():
+    """靠内容比对判断 boot_a 里是谁：比前 64 KB，不看任何 flag。"""
+    try:
+        head = read_head(part("boot_a"))
+    except OSError:
+        return "unknown"
+    for path, name in ((ANDROID_BOOT, "android"), (linux_image(), "linux")):
+        try:
+            if os.path.exists(path) and read_head(path) == head:
+                return name
+        except OSError:
+            continue
+    return "unknown"
+
+
+def backup_boot_a():
+    """把当前 boot_a 存一份（带 sha），返回 (路径, sha, 长度)。"""
     os.makedirs(PREV, exist_ok=True)
     ts = time.strftime("%Y%m%d-%H%M%S")
     dst = os.path.join(PREV, f"boot_a.{ts}.img")
-    src = boot_dev("a")
-    size = os.path.getsize(src)
+    src = part("boot_a")
+    size = part_size(src)
+    if size <= 0:
+        die("读不到 boot_a 分区大小")
     run(["dd", f"if={src}", f"of={dst}", "bs=4M", "conv=fsync", "status=none"])
     got = sha256(dst)
-    if sha256(src, limit=size) != got:
+    if got != sha256(src, limit=size):
         die("备份回读校验失败，已中止（boot_a 未被改动）")
-    # 只留最近 KEEP_PREV 份
     olds = sorted(f for f in os.listdir(PREV) if f.startswith("boot_a."))
     for f in olds[:-KEEP_PREV]:
         os.unlink(os.path.join(PREV, f))
     return dst, got, size
 
 
-def flash(img, slot):
-    """dd 镜像到槽位并回读校验。"""
+def check_image(img, dev, label):
     if not os.path.exists(img):
-        die(f"镜像不存在: {img}")
+        die(f"缺少 {img}（{label}）。请先在 Android 侧用 CaihongSwitcher 生成，"
+            f"再把文件拷到 Linux 的 {BOOTSTORE}/")
+    size = os.path.getsize(img)
+    if size <= 0:
+        die(f"{img} 是空文件")
+    cap = part_size(part(dev))
+    if cap <= 0:
+        die(f"读不到 {dev} 分区大小")
+    if size > cap + TOLERANCE:
+        die(f"{img}（{size} B）比 {dev}（{cap} B）大，写不进去")
+    if size < cap - TOLERANCE:
+        print(f"caihong-boot: 注意 {label} 只有 {size} B，小于分区 {cap} B，"
+              f"尾部保持原内容", file=sys.stderr)
+    return size
+
+
+def flash(img, dev):
+    """dd 到分区并回读校验，返回源文件 sha256。"""
+    size = os.path.getsize(img)
+    dst = part(dev)
     want = sha256(img)
-    dst = boot_dev(slot)
     run(["dd", f"if={img}", f"of={dst}", "bs=4M", "conv=fsync", "status=none"])
     run(["sync"])
-    got = sha256(dst, limit=os.path.getsize(img))
+    got = sha256(dst, limit=size)
     if got != want:
-        die(f"回读校验失败（写入 {want[:12]}，读回 {got[:12]}）")
+        die(f"{dev} 回读校验失败（写入 {want[:12]}，读回 {got[:12]}）")
     return want
 
 
-def set_active(slot):
-    if not os.access(SLOTCTL, os.X_OK):
-        die(f"缺少 {SLOTCTL}（应为 caihong-slotctl 包提供的二进制）")
-    run([SLOTCTL, "probe"])          # 先只读体检 GPT，坏表直接停
-    run([SLOTCTL, "-S", slot])
+def wipe_dtbo():
+    dst = part("dtbo_a")
+    size = part_size(dst)
+    if size <= 0:
+        die("读不到 dtbo_a 分区大小")
+    run(["dd", "if=/dev/zero", f"of={dst}", "bs=4M", "conv=fsync", "status=none"])
+    run(["sync"])
+    if read_head(dst, 4096) != b"\x00" * 4096:
+        die("dtbo_a 清零后回读不是全 0")
+    return size
 
 
-def cmd_status(_a):
+def reboot():
+    run(["sync"], check=False)
+    run(["systemctl", "reboot"], check=False)
+
+
+def cmd_status(a):
+    boot = part("boot_a")
+    role = role_of_boot_a()
+    have_android = os.path.exists(ANDROID_BOOT)
+    have_dtbo = os.path.exists(ANDROID_DTBO)
     st = load_state()
-    print(f"running      : linux (Ubuntu)")
+    if getattr(a, "short", False):
+        flag = "ok" if (have_android and have_dtbo) else "missing"
+        print(f"{role}|backups={flag}|pending={st.get('step', 'idle')}")
+        return
+    print(f"boot_a       : {boot}（{part_size(boot)} B）")
+    print(f"boot_a 内容  : {role}")
+    print(f"Android 备份 : {ANDROID_BOOT} {'存在' if have_android else '缺失'}")
+    print(f"dtbo 备份    : {ANDROID_DTBO} {'存在' if have_dtbo else '缺失'}")
+    img = linux_image()
+    print(f"Linux boot   : {img} {'存在' if os.path.exists(img) else '缺失'}")
     print(f"state.step   : {st.get('step', 'idle')}")
     if st.get("step") != "idle":
         print(f"state.target : {st.get('target')}  started {st.get('started')}")
-    store = None
-    try:
-        store = bootstore()
-        print(f"bootstore    : {store} 已挂载")
-        prevs = sorted(f for f in os.listdir(PREV) if f.startswith("boot_a."))
-        print(f"backups      : {len(prevs)} 份 {prevs[-1] if prevs else ''}")
-    except SystemExit:
-        print("bootstore    : 未挂载/找不到")
-    print(f"linux 镜像   : {IMAGE} {'存在' if os.path.exists(IMAGE) else '缺失'}")
 
 
-def cmd_switch(a):
+def cmd_to_android(a):
     st = load_state()
     if st.get("step") != "idle":
         die(f"上一个切换未结算（{st.get('step')}），先 caihong-boot resume 或 rollback")
-    if a.target == "linux":
-        store = bootstore()
-        prev, prev_sha, size = backup_boot_a(store)
-        st = {"step": "linux_flashing", "target": "linux",
-              "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-              "prev": os.path.basename(prev), "prev_sha256": prev_sha,
-              "prev_size": size}
-        save_state(st)                     # 先落盘，再动手
-        sha = flash(IMAGE, "a")
-        st["step"] = "linux_flashed"
-        st["image_sha256"] = sha
-        save_state(st)
-        set_active("a")
-        st["step"] = "linux_pending_boot"
-        save_state(st)
-        print("已写入 boot_a 并置 A 槽 active，即将重启")
-        if not a.no_reboot:
-            run(["systemctl", "reboot"])
-    elif a.target == "android":
-        store = bootstore()
-        prev, prev_sha, size = backup_boot_a(store)
-        st = {"step": "android_flipping", "target": "android",
-              "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-              "prev": os.path.basename(prev), "prev_sha256": prev_sha}
-        save_state(st)
-        set_active("b")                    # Android 的 boot 一直在 b，不动内容
-        st["step"] = "android_pending_boot"
-        save_state(st)
-        print("已置 B 槽 active，即将重启进 Android")
-        if not a.no_reboot:
-            run(["systemctl", "reboot"])
-    else:
-        die(f"未知目标槽 {a.target}")
+    boot_size = check_image(ANDROID_BOOT, "boot_a", "Android boot_a 备份")
+    check_image(ANDROID_DTBO, "dtbo_a", "Android dtbo_a 备份")
+
+    prev, prev_sha, prev_size = backup_boot_a()
+    st = {"step": "android_flashing", "target": "android",
+          "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+          "prev": os.path.basename(prev), "prev_sha256": prev_sha, "prev_size": prev_size}
+    save_state(st)
+
+    st["boot_sha256"] = flash(ANDROID_BOOT, "boot_a")
+    st["dtbo_sha256"] = flash(ANDROID_DTBO, "dtbo_a")
+    st["step"] = "android_flashed"
+    save_state(st)
+
+    if role_of_boot_a() != "android":
+        die("写入后 boot_a 回读不是 Android 备份的内容，请用 fastboot 恢复")
+
+    st["step"] = "android_pending_boot"
+    save_state(st)
+    print(f"boot_a 已还原为 Android（{boot_size} B），dtbo_a 已还原，即将重启")
+    if not a.no_reboot:
+        reboot()
+
+
+def cmd_to_linux(a):
+    st = load_state()
+    if st.get("step") != "idle":
+        die(f"上一个切换未结算（{st.get('step')}），先 caihong-boot resume 或 rollback")
+    img = linux_image()
+    check_image(img, "boot_a", "Linux boot")
+    dtbo_size = part_size(part("dtbo_a"))
+
+    prev, prev_sha, prev_size = backup_boot_a()
+    st = {"step": "linux_flashing", "target": "linux",
+          "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+          "prev": os.path.basename(prev), "prev_sha256": prev_sha, "prev_size": prev_size}
+    save_state(st)
+
+    st["image_sha256"] = flash(img, "boot_a")
+    wipe_dtbo()
+    st["step"] = "linux_flashed"
+    st["dtbo_wiped_size"] = dtbo_size
+    save_state(st)
+
+    if role_of_boot_a() != "linux":
+        die("写入后 boot_a 回读前 64 KB 与 Linux 镜像不一致")
+
+    st["step"] = "linux_pending_boot"
+    save_state(st)
+    print("boot_a 已换成 Linux 内核，dtbo_a 已清零，即将重启")
+    if not a.no_reboot:
+        reboot()
 
 
 def cmd_resume(_a):
@@ -198,13 +283,12 @@ def cmd_resume(_a):
         print("无待结算的切换")
         return
     if step in ("linux_pending_boot", "android_pending_boot"):
-        # 已经起来并跑到这里 = 这场切换成功了
         st["step"] = "idle"
-        st["last_ok"] = {"target": st.get("target"), "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        st["last_ok"] = {"target": st.get("target"),
+                         "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
         save_state(st)
         print(f"确认 {st['last_ok']['target']} 切换成功，状态机归位")
         return
-    # 半路断电：镜像没写全或没置 active，回滚到切换前
     print(f"发现未完成状态 {step}，执行回滚")
     cmd_rollback(None)
 
@@ -214,47 +298,66 @@ def cmd_rollback(_a):
     prev = st.get("prev")
     if not prev:
         die("没有可回滚的备份记录")
-    store = bootstore()
     path = os.path.join(PREV, prev)
     if not os.path.exists(path):
         die(f"备份丢了: {path}")
     if sha256(path) != st.get("prev_sha256"):
         die("备份 sha 与记录不符，拒绝写回")
-    flash(path, "a")
-    set_active("a")
+    flash(path, "boot_a")
     st["step"] = "idle"
     st["rolled_back_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     save_state(st)
-    print("已回滚 boot_a 到切换前内容并置 A 槽 active")
+    print("已把 boot_a 回滚到切换前内容（dtbo_a 未动）")
 
 
 def cmd_verify(_a):
     st = load_state()
-    want = st.get("image_sha256")
-    got = sha256(boot_dev("a"), limit=os.path.getsize(IMAGE)) if os.path.exists(IMAGE) else None
-    print(f"boot_a sha256 : {got}")
-    if want:
-        print(f"expect        : {want}")
-        print("PASS" if got == want else "FAIL")
-        sys.exit(0 if got == want else 1)
-    print("（无记录，跳过比对）")
+    role = role_of_boot_a()
+    print(f"boot_a 内容 : {role}")
+    want = st.get("boot_sha256") or st.get("image_sha256")
+    if not want:
+        print("（无写入记录，跳过 sha 比对）")
+        return
+    src = ANDROID_BOOT if role == "android" else linux_image()
+    if not os.path.exists(src):
+        print(f"（缺参照文件 {src}，跳过）")
+        return
+    got = sha256(part("boot_a"), limit=os.path.getsize(src))
+    print(f"boot_a sha  : {got}")
+    print(f"expect      : {want}")
+    print("PASS" if got == want else "FAIL")
+    sys.exit(0 if got == want else 1)
 
 
 def main():
     ap = argparse.ArgumentParser(prog="caihong-boot")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status").set_defaults(fn=cmd_status)
-    sub.add_parser("resume").set_defaults(fn=cmd_resume)
-    sub.add_parser("rollback").set_defaults(fn=cmd_rollback)
-    sub.add_parser("verify").set_defaults(fn=cmd_verify)
-    sp = sub.add_parser("switch")
-    sp.add_argument("target", choices=["android", "linux"])
-    sp.add_argument("--no-reboot", action="store_true")
-    sp.set_defaults(fn=cmd_switch)
+
+    p = sub.add_parser("status", help="查看 boot_a 内容与备份状态")
+    p.add_argument("--short", action="store_true", help="单行输出，给控制中心用")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("to-android", help="把 boot_a / dtbo_a 还原成 Android 并重启")
+    p.add_argument("--no-reboot", action="store_true")
+    p.set_defaults(func=cmd_to_android)
+
+    p = sub.add_parser("to-linux", help="把 Linux boot 写进 boot_a、清空 dtbo_a 并重启")
+    p.add_argument("--no-reboot", action="store_true")
+    p.set_defaults(func=cmd_to_linux)
+
+    p = sub.add_parser("resume", help="结算上次切换或按需回滚")
+    p.set_defaults(func=cmd_resume)
+
+    p = sub.add_parser("rollback", help="把 boot_a 恢复到切换前")
+    p.set_defaults(func=cmd_rollback)
+
+    p = sub.add_parser("verify", help="比对 boot_a 与记录里的 sha")
+    p.set_defaults(func=cmd_verify)
+
     a = ap.parse_args()
-    if os.geteuid() != 0:
-        die("需要 root（sudo caihong-boot ...）")
-    a.fn(a)
+    if a.func not in (cmd_status,) and os.geteuid() != 0:
+        die("需要 root（sudo caihong-boot …）")
+    a.func(a)
 
 
 if __name__ == "__main__":
