@@ -1,0 +1,86 @@
+# 把大文件从公开 URL 同步进 packaging/<pkg>/tree（GITHUB_TOKEN 推不了
+# .github/workflows，所以 workflow 本体用 API 推，只让 runner 改 tree）。
+#
+# ops/sync.cmd 三行：
+#   1) caihong-control-center 的下载 URL
+#   2) caihong-ctl 的下载 URL
+#   3) build-debs 要用的 image_tag（留空则不 dispatch）
+name: ops-sync
+
+on:
+  push:
+    branches: [main]
+    paths: ['ops/sync.cmd']
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: ops-sync
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 同步面板与 ctl
+        run: |
+          set -euo pipefail
+          CC_URL="$(sed -n '1p' ops/sync.cmd | tr -d '\r')"
+          CTL_URL="$(sed -n '2p' ops/sync.cmd | tr -d '\r')"
+
+          mkdir -p packaging/caihong-tools-qt/tree/usr/local/bin
+
+          curl -fL --retry 3 --max-time 180 -o /tmp/cc "$CC_URL"
+          wc -c /tmp/cc
+          grep -q 'class Center' /tmp/cc
+          grep -q 'class ImageDialog' /tmp/cc
+          grep -q 'caihong-ctl' /tmp/cc
+          python3 -m py_compile /tmp/cc && echo 'py_compile cc ok'
+          install -m 755 /tmp/cc packaging/caihong-tools-qt/tree/usr/local/bin/caihong-control-center
+
+          curl -fL --retry 3 --max-time 120 -o /tmp/ctl "$CTL_URL"
+          wc -c /tmp/ctl
+          grep -q 'stage-status' /tmp/ctl
+          bash -n /tmp/ctl && echo 'bash -n ctl ok'
+          install -m 755 /tmp/ctl packaging/caihong-tools-qt/tree/usr/local/bin/caihong-ctl
+
+          ls -l packaging/caihong-tools-qt/tree/usr/local/bin/
+
+      - name: 提交
+        run: |
+          set -euo pipefail
+          git config user.name "caihong-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add packaging/caihong-tools-qt/tree
+          if git diff --cached --quiet; then
+            echo "无变化"
+          else
+            git commit -m "tools-qt: tree 换上新控制中心（选择镜像 + stage）与 caihong-ctl"
+            git pull --rebase --autostash
+            git push
+          fi
+
+      - name: 触发 build-debs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          IMG_TAG="$(sed -n '3p' ops/sync.cmd | tr -d '\r')"
+          if [ -z "$IMG_TAG" ]; then
+            echo "第三行为空，不 dispatch"
+            exit 0
+          fi
+          echo "dispatch build-debs image_tag=$IMG_TAG"
+          gh workflow run build-debs.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f image_tag="$IMG_TAG"
+          sleep 8
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow build-debs.yml --limit 3 \
+            --json databaseId,status,createdAt
