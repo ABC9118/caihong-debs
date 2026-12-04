@@ -35,8 +35,13 @@ ANDROID_DTBO = os.path.join(BOOTSTORE, "dtbo_android.img")
 LINUX_BOOT = os.path.join(BOOTSTORE, "boot_linux.img")
 LINUX_BOOT_FALLBACK = "/var/lib/caihong/boot/caihong-boot-linux.img"
 
+# 分区定位：Ubuntu 的 udev 只建 /dev/disk/by-partlabel/，
+# /dev/block/by-name 与 /dev/block/bootdevice/by-name 是 Android ueventd 的产物，
+# Linux 下根本不存在——之前只看后两个，所以「切换 Android」一直报找不到 boot_a。
+BY_PARTLABEL = "/dev/disk/by-partlabel"
 BYNAME = "/dev/block/by-name"
 BYNAME_ALT = "/dev/block/bootdevice/by-name"
+PART_DIRS = (BY_PARTLABEL, BYNAME, BYNAME_ALT)
 PROBE = 1 << 16          # 64 KB，足够覆盖 boot / dtbo 头
 TOLERANCE = 1 << 12      # 备份大小与分区大小允许 4 KB 误差
 
@@ -95,12 +100,22 @@ def save_state(st):
 
 
 def part(name):
-    """boot_a / dtbo_a 的块设备路径。"""
-    for base in (BYNAME, BYNAME_ALT):
+    """boot_a / dtbo_a 的块设备路径。
+
+    优先 /dev/disk/by-partlabel（Ubuntu udev），再退回 Android 的两个 by-name 目录，
+    都没有就按 GPT 分区名扫 lsblk 兜底（某些系统没装 60-persistent-storage.rules）。
+    """
+    for base in PART_DIRS:
         p = os.path.join(base, name)
         if os.path.exists(p):
             return p
-    die(f"找不到 {name} 分区（{BYNAME} / {BYNAME_ALT}）")
+    r = run(["lsblk", "-rpno", "PATH,PARTLABEL"], check=False, capture=True)
+    for line in (r.stdout or "").splitlines():
+        cols = line.split()
+        if len(cols) >= 2 and cols[1] == name:
+            return cols[0]
+    tried = "、".join(PART_DIRS)
+    die(f"找不到 {name} 分区（试过 {tried}，lsblk 也没有同名 PARTLABEL）")
 
 
 def part_size(path):
