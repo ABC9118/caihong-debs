@@ -6,12 +6,13 @@ Installed-Size: 0
 Section: admin
 Priority: optional
 Depends: caihong-platform, python3
-Description: slot switcher between Android and Ubuntu on caihong
- Writes the Linux boot image into boot_a with a signed-off backup of
- the previous content, flips the GPT attribute via caihong-slotctl, and
- keeps an idempotent state file so a resume after power loss can tell
- "switch happened" from "switch half happened".
+Description: boot-slot swap between Android and Ubuntu on caihong
+ Swaps the *content* of boot_a / dtbo_a only. On caihong (SM8650) the
+ slot attribute path is unusable: qbootctl -s goes through
+ gpt_utils_set_xbl_boot_partition() -> set_boot_lun(), which points
+ bBootLunEn at the wrong LUN and drops the device into fastboot (9008
+ recovery only). So going back to Android means writing the saved
+ Android boot_a / dtbo_a images back, not flipping a slot bit.
  .
- The caihong-slotctl binary is statically linked in CI from
- android_switcher/app/src/main/cpp (caihong_slotctl.c + gpt-utils.c +
- crc32.c + ufs-bsg.c) and shipped at /usr/local/bin/caihong-slotctl.
+ Keeps an idempotent state file so a power loss mid-write can be told
+ apart from a completed switch (caihong-boot resume / rollback).
