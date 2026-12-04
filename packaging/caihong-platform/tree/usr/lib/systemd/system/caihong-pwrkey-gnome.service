@@ -1,0 +1,15 @@
+[Unit]
+Description=Caihong power key: short press = screen off, long press = power menu
+Documentation=file:///usr/local/bin/caihong-pwrkey-gnome.py
+After=graphical.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/caihong-pwrkey-gnome.py
+Restart=always
+RestartSec=2
+# 不 grab 设备，崩了也不会把电源键抱死
+Nice=-5
+
+[Install]
+WantedBy=graphical.target
