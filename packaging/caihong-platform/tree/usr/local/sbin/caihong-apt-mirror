@@ -1,0 +1,60 @@
+#!/bin/sh
+# caihong-apt-mirror —— 把 Ubuntu 官方源换成中科大镜像
+#
+# 为什么换：ports.ubuntu.com / archive.ubuntu.com 在国内直连很慢，
+# 一次 apt update 能拖几分钟。只换主机名，不动 codename、不动组件、
+# 不删任何第三方源，所以即便以后升级代号也能继续用。
+#
+# 保护：换完先试一次 apt update，不通就整批回滚，绝不把机器留在
+# “源全挂”的状态。
+set -eu
+
+MIRROR=${CAIHONG_APT_MIRROR:-https://mirrors.ustc.edu.cn}
+MARK=/var/lib/caihong-apt-mirror.done
+
+FILES=""
+for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
+    [ -f "$f" ] && FILES="$FILES $f"
+done
+if [ -z "$FILES" ]; then
+    echo "没有找到 apt 源文件" >&2
+    exit 0
+fi
+
+BK=$(mktemp -d /tmp/caihong-apt-mirror.XXXXXX)
+i=0
+for f in $FILES; do
+    i=$((i+1))
+    cp -a "$f" "$BK/$i"
+done
+
+for f in $FILES; do
+    sed -i \
+        -e "s|https\?://archive\.ubuntu\.com/ubuntu|$MIRROR/ubuntu|g" \
+        -e "s|https\?://[a-z][a-z]\.archive\.ubuntu\.com/ubuntu|$MIRROR/ubuntu|g" \
+        -e "s|https\?://security\.ubuntu\.com/ubuntu|$MIRROR/ubuntu|g" \
+        -e "s|https\?://ports\.ubuntu\.com/ubuntu-ports|$MIRROR/ubuntu-ports|g" \
+        -e "s|https\?://[a-z][a-z]\.ports\.ubuntu\.com/ubuntu-ports|$MIRROR/ubuntu-ports|g" \
+        "$f"
+done
+
+echo "已指向 $MIRROR，正在验证..."
+if apt-get update -qq \
+        -o Acquire::http::Timeout=15 \
+        -o Acquire::https::Timeout=15 \
+        -o Acquire::Retries=1 >/dev/null 2>&1; then
+    echo "apt update 通过，保留新源"
+    touch "$MARK" 2>/dev/null || true
+    rm -rf "$BK"
+    exit 0
+fi
+
+echo "新源 apt update 不通，整批回滚" >&2
+i=0
+for f in $FILES; do
+    i=$((i+1))
+    cp -a "$BK/$i" "$f"
+done
+rm -rf "$BK"
+apt-get update -qq >/dev/null 2>&1 || true
+exit 1
