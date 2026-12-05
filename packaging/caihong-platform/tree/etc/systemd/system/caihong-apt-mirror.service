@@ -1,0 +1,19 @@
+[Unit]
+Description=Point apt at a domestic Ubuntu mirror
+Documentation=man:apt(8)
+ConditionPathExists=!/var/lib/caihong-apt-mirror.done
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=300
+ExecStart=/usr/local/sbin/caihong-apt-mirror
+# 换源失败只是继续用官方源，不是故障；但也不能每次开机都等它 300 秒，
+# 所以无论成败都打完成标记。要重试就删掉标记再 start 一次。
+SuccessExitStatus=0 1
+ExecStopPost=/usr/bin/touch /var/lib/caihong-apt-mirror.done
+
+[Install]
+WantedBy=multi-user.target
