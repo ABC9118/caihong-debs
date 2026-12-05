@@ -1,0 +1,16 @@
+[Unit]
+Description=Caihong power-profiles-daemon -> caihong-perf bridge
+Documentation=https://github.com/ABC9118/caihong-debs
+# PPD 不在也不影响本服务（它会自己读不到就退出 0），但先起 PPD 能避免开机窗口期。
+After=power-profiles-daemon.service
+Wants=power-profiles-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/caihong-ppd-bridge
+# PPD 不可用时脚本主动 exit 0，不会进这个重启循环；真崩了才重试。
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
