@@ -18,6 +18,12 @@ region='zh_CN.UTF-8'
 sources=[('xkb','cn')]
 xkb-options=[]
 
+# 虚拟键盘默认不自动弹。想要键盘就点顶栏那个键盘图标（caihong-osk 扩展），
+# 它走 Main.keyboard.open()，不受这个键限制。
+# 接上蓝牙键盘时 caihong-btkbd-guard 会把它置 false，断开再恢复。
+[org/gnome/desktop/a11y/applications]
+screen-keyboard-enabled=false
+
 # 电源键：交给 caihong-pwrkey-gnome 守护（短按息屏 / 长按弹关机确认）。
 # 必须写在这里，不能只靠 gschema override：override 只是“默认值”，
 # 用户之前手动 gsettings set 过 interactive 的话，override 盖不住，
