@@ -110,6 +110,7 @@ class Collector:
         self.hw = {}
         self.prev_cpu = None
         self.gpu_busy_prev = None   # gpubusy 累计值的上次采样
+        self.gpu_prev_ns = None     # DRM fdinfo 累计值的上次采样
         self.prev_net = None
         self.prev_net_t = None
         self._hw_index()
@@ -196,13 +197,9 @@ class Collector:
         return (mx / 1e6) if mx else None
 
     def gpu_usage(self):
-        # 只认内核暴露的真实 busy 节点，不做任何频率代理推算。
-        #
-        # 接口约定（等内核补）：
-        #   <base>/gpu_busy_percentage  只读，0..100 整数 + 换行
-        #   <base>/gpubusy              只读，"<busy> <total>"，微秒累计
-        # base 依次试 /sys/class/kgsl/kgsl-3d0 与 devfreq 下的 gpu。
-        # 节点不存在或读失败一律返回 None，界面显示 —，绝不编数。
+        # 主线 msm 不导出 gpu_busy_percentage/gpubusy，busy 只能取 DRM fdinfo：
+        # /proc/<pid>/fdinfo/<n> 的 drm-engine-gpu 是累计 ns，两次采样求差即占用率。
+        # 若一直是 0，说明渲染在 llvmpipe 上，花屏该往 GPU/UBWC 查而不是面板。
         for base in ('/sys/class/kgsl/kgsl-3d0', GPU):
             v = rdi(base + '/gpu_busy_percentage')
             if v is not None:
@@ -213,27 +210,56 @@ class Collector:
             parts = raw.split()
             if len(parts) != 2:
                 continue
+            prev = self.gpu_busy_prev
+            self.gpu_busy_prev = (parts[0], parts[1])
             try:
                 busy, total = int(parts[0]), int(parts[1])
             except ValueError:
                 continue
-            prev = self.gpu_busy_prev
-            self.gpu_busy_prev = (busy, total)
-            if not prev or total <= 0:
+            if not prev:
                 continue
-            db = busy - prev[0]
-            dt = total - prev[1]
-            if dt <= 0:
+            try:
+                pb, pt = int(prev[0]), int(prev[1])
+            except ValueError:
                 continue
-            return max(0.0, min(100.0, db * 100.0 / dt))
-        return None
+            if total <= pt:
+                continue
+            return max(0.0, min(100.0, (busy - pb) * 100.0 / (total - pt)))
+
+        now = time.monotonic()
+        ns = 0
+        try:
+            pids = os.listdir('/proc')
+        except OSError:
+            return None
+        for pid in pids:
+            if not pid.isdigit():
+                continue
+            fdinfo = '/proc/' + pid + '/fdinfo'
+            try:
+                names = os.listdir(fdinfo)
+            except OSError:
+                continue
+            for n in names:
+                try:
+                    with open(fdinfo + '/' + n, 'r') as fh:
+                        for line in fh:
+                            if line.startswith('drm-engine-gpu:'):
+                                ns += int(line.split(':', 1)[1])
+                except (OSError, ValueError):
+                    continue
+        prev_ns = self.gpu_prev_ns
+        self.gpu_prev_ns = (ns, now)
+        if prev_ns is None or ns < prev_ns[0]:
+            return None
+        dt = now - prev_ns[1]
+        if dt <= 0.2:
+            return None
+        return max(0.0, min(100.0, (ns - prev_ns[0]) / 1e9 / dt * 100.0))
 
     def gpu_usage_known(self):
-        for base in ('/sys/class/kgsl/kgsl-3d0', GPU):
-            if os.path.exists(base + '/gpu_busy_percentage') or \
-               os.path.exists(base + '/gpubusy'):
-                return True
-        return False
+        # fdinfo 路永远可用；没数据时 gpu_usage() 返回 None，界面照旧显示 —。
+        return True
 
     def memory(self):
         info = {}
