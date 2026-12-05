@@ -4,7 +4,8 @@ set -e
 UNITS="caihong-adbd caihong-audio-route caihong-autocharge caihong-backlight-default \
  caihong-bluetooth-autostart caihong-boot-mark caihong-charge caihong-grow-rootfs \
  caihong-hardware-mac caihong-keyboard caihong-mark-boot-successful caihong-pen-button \
- caihong-wifi-regdom caihong-ssc caihong-bluetooth-late-autostart.timer \
+ caihong-wifi-regdom caihong-ssc caihong-apt-mirror \
+ caihong-bluetooth-late-autostart.timer \
  caihong-pen-autoconnect.timer caihong-pen-charge.timer caihong-pen-pair.timer \
  caihong-rtc-sync.timer caihong-boot-init"
 
@@ -51,7 +52,9 @@ configure)
 
     # tree/ 新建的脚本从 git 拷过来是 644，执行位在这里补
     for f in /usr/local/bin/caihong-pwrkey-gnome.py /usr/local/bin/caihong-boot-init.sh \
-             /usr/local/sbin/caihong-wifi-regdom /usr/local/sbin/caihong-grow-rootfs; do
+             /usr/local/bin/ghdl \
+             /usr/local/sbin/caihong-wifi-regdom /usr/local/sbin/caihong-grow-rootfs \
+             /usr/local/sbin/caihong-apt-mirror; do
         [ -f "$f" ] && chmod 0755 "$f" 2>/dev/null || true
     done
 
