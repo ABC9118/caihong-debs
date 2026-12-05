@@ -1,0 +1,13 @@
+--- a/packaging/caihong-control-center/tree/usr/local/bin/caihong-control-center
++++ b/packaging/caihong-control-center/tree/usr/local/bin/caihong-control-center
+@@ -1243,7 +1243,9 @@
+                 first = (text or '').strip().splitlines()
+                 self.toast('手电筒切换失败' + ('：' + first[0] if first else ''))
+ 
+-        ctl_async_root([FLASHLIGHT, 'toggle'], done)
++        # 不传参数：脚本自己查 status 决定开/关。传 'toggle' 会被当成亮度档位
++        # （level=${1:-40}），caihong-flashlight 直接报错，开关会自己翻回去。
++        ctl_async_root([FLASHLIGHT], done)
+ 
+ 
+ # ---------------------------------------------------------------- 日志页

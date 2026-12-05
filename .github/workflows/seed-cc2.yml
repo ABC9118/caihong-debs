@@ -1,0 +1,60 @@
+name: seed-cc2
+
+# 一次性：修控制中心调手电筒的参数（补丁 3 行，sha256 卡死）。
+# 完成后本 workflow 与 tools/cc-flashlight.diff 一起删。
+
+on:
+  push:
+    branches: [main]
+    paths: ['tools/cc-flashlight.diff']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: seed-cc2
+  cancel-in-progress: true
+
+jobs:
+  fix:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 打补丁并校验
+        run: |
+          set -euo pipefail
+          P=packaging/caihong-control-center/tree/usr/local/bin/caihong-control-center
+          git show "HEAD:$P" > /tmp/cur.py
+          patch -s /tmp/cur.py -o /tmp/new.py < tools/cc-flashlight.diff
+          sha=$(sha256sum /tmp/new.py | cut -d' ' -f1)
+          echo "sha256=$sha"
+          EXP=f3922aa73d5992ad5b3cdd12c85764d164dc5f8d2f2fdf18824b7b7ed7145b5e
+          if [ "$sha" != "$EXP" ]; then
+            echo "::error::结果与预期不一致"
+            exit 1
+          fi
+          python3 -m py_compile /tmp/new.py
+          install -m 0755 /tmp/new.py "$P"
+          install -m 0755 /tmp/new.py "${P}-adw"
+          sha256sum "$P" "${P}-adw"
+
+      - name: 提交
+        run: |
+          set -euo pipefail
+          git config user.name "caihong-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add packaging/caihong-control-center/tree/usr/local/bin
+          if git diff --cached --quiet; then
+            echo "无变化"
+            exit 0
+          fi
+          git commit -m "caihong-control-center: 手电筒不传参数
+
+传 'toggle' 会被 caihong-flashlight-toggle 当成亮度档位（level=\${1:-40}），
+`caihong-flashlight on toggle` 直接失败，开关自己翻回去。不传参数即真正的
+"先查 status 再决定开/关"。"
+          git push
