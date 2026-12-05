@@ -1,0 +1,39 @@
+name: seed-cc3
+
+# 一次性：把控制中心 v0.3.0 的补丁打进两份脚本（58 KB 整文件无法单次推送）。
+# 落地且校验通过后，本文件与 diff 一同删除。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  seed:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 打补丁并落地
+        run: |
+          set -e
+          BASE="https://raw.githubusercontent.com/ABC9118/caihong-debs/3254f9385eb941734d80b09d7ad51a68e45c8cce/packaging/caihong-control-center/tree/usr/local/bin"
+          curl -fsSL "$BASE/caihong-control-center" -o /tmp/cc_base.py
+          echo 'LS0tIC90bXAvY2NfYmFzZS5weQkyMDI2LTEyLTA1IDIxOjU0OjQ0LjQ1ODQyMDg0MCArMDgwMAorKysgL3RtcC9jY19uZXcucHkJMjAyNi0xMi0wNSAyMTo1NDo0MC40ODMzODM5MTggKzA4MDAKQEAgLTcwNCw2ICs3MDQsMjcgQEAKICAgICAgICAgcm93X2wuYWRkX3N1ZmZpeChidG5fbCkKICAgICAgICAgZzIuYWRkKHJvd19sKQogCisgICAgICAgIGcyYiA9IEFkdy5QcmVmZXJlbmNlc0dyb3VwKAorICAgICAgICAgICAgdGl0bGU9J+iviuaWreS4juWbnumAgCcsCisgICAgICAgICAgICBkZXNjcmlwdGlvbj0n5Y+q6K+75q+U5a+55LiO5pys5Zyw5Zue6YCA77yM6YO95LiN5Lya6YeN5ZCv6K6+5aSHJykKKyAgICAgICAgc2VsZi5hZGQoZzJiKQorCisgICAgICAgIHJvd192ID0gQWR3LkFjdGlvblJvdyh0aXRsZT0n5qCh6aqM5b2T5YmN5qe9JywKKyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIHN1YnRpdGxlPSfmr5Tlr7kgYm9vdF9hIOS4jiAvYm9vdHN0b3JlIOmHjOiusOW9leeahCBzaGEyNTYnKQorICAgICAgICBidG5fdiA9IEd0ay5CdXR0b24obGFiZWw9J+agoemqjCcpCisgICAgICAgIGJ0bl92LnNldF92YWxpZ24oR3RrLkFsaWduLkNFTlRFUikKKyAgICAgICAgYnRuX3YuY29ubmVjdCgnY2xpY2tlZCcsIHNlbGYuX3ZlcmlmeSkKKyAgICAgICAgcm93X3YuYWRkX3N1ZmZpeChidG5fdikKKyAgICAgICAgZzJiLmFkZChyb3dfdikKKworICAgICAgICByb3dfcmIgPSBBZHcuQWN0aW9uUm93KHRpdGxlPSflm57mu5rliLDliIfmjaLliY0nLAorICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIHN1YnRpdGxlPSfmioogYm9vdF9hIOaNouWbnuS4iuasoeWIh+aNouWJjeeahOWGheWuue+8jOS4i+asoeW8gOacuueUn+aViCcpCisgICAgICAgIGJ0bl9yYiA9IEd0ay5CdXR0b24obGFiZWw9J+Wbnua7micpCisgICAgICAgIGJ0bl9yYi5zZXRfdmFsaWduKEd0ay5BbGlnbi5DRU5URVIpCisgICAgICAgIGJ0bl9yYi5jb25uZWN0KCdjbGlja2VkJywgc2VsZi5fcm9sbGJhY2spCisgICAgICAgIHJvd19yYi5hZGRfc3VmZml4KGJ0bl9yYikKKyAgICAgICAgZzJiLmFkZChyb3dfcmIpCisKICAgICAgICAgZzMgPSBBZHcuUHJlZmVyZW5jZXNHcm91cCgKICAgICAgICAgICAgIHRpdGxlPSdBbmRyb2lkIOWkh+S7vScsCiAgICAgICAgICAgICBkZXNjcmlwdGlvbj0n5rKh5pyJ6L+Z5Lik5Liq5aSH5Lu95bCx5Zue5LiN5Y67IEFuZHJvaWTjgILmlofku7bkvJrnp7vliLAgL2Jvb3RzdG9yZScpCkBAIC03OTIsNiArODEzLDIzIEBACiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAn5bey5LiL5Y+R5YiH5o2i77yM6K6+5aSH5Y2z5bCG6YeN5ZCvJyBpZiBvawogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgZWxzZSBmJ+Wksei0pToge3Quc3RyaXAoKVs6MTYwXX0nKSkpCiAKKyAgICBkZWYgX3ZlcmlmeShzZWxmLCBfYnRuKToKKyAgICAgICAgZGVmIGRvbmUob2ssIHRleHQpOgorICAgICAgICAgICAgb3V0ID0gdGV4dC5zdHJpcCgpCisgICAgICAgICAgICBmaXJzdCA9IChvdXQuc3BsaXRsaW5lcygpIG9yIFsn5bey5qCh6aqMJ10pWzBdWzoxNjBdCisgICAgICAgICAgICBzZWxmLnRvYXN0KCgn5qCh6aqM6YCa6L+H77yaJyArIGZpcnN0KSBpZiBvayBlbHNlIGYn5qCh6aqM5aSx6LSl77yae2ZpcnN0fScpCisgICAgICAgIGN0bF9hc3luY19yb290KFtCT09UQ1RMLCAndmVyaWZ5J10sIGRvbmUpCisKKyAgICBkZWYgX3JvbGxiYWNrKHNlbGYsIF9idG4pOgorICAgICAgICBzZWxmLmNvbmZpcm0oCisgICAgICAgICAgICAn5Zue5rua5Yiw5YiH5o2i5YmN77yfJywKKyAgICAgICAgICAgICfkvJrmioogYm9vdF9hIOaNouWbnuS4iuasoeWIh+aNouWJjeeahOWGheWuueOAguS4jemHjeWQr++8jOS4i+asoeW8gOacuueUn+aViOOAgicsCisgICAgICAgICAgICAn5Zue5ruaJywKKyAgICAgICAgICAgIGxhbWJkYTogY3RsX2FzeW5jX3Jvb3QoW0JPT1RDVEwsICdyb2xsYmFjayddLAorICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBsYW1iZGEgb2ssIHQ6IHNlbGYudG9hc3QoCisgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAn5bey5Zue5rua77yM5LiL5qyh5byA5py655Sf5pWIJyBpZiBvaworICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgZWxzZSBmJ+Wbnua7muWksei0pToge3Quc3RyaXAoKVs6MTYwXX0nKSkpCisKICAgICBkZWYgdGljayhzZWxmKToKICAgICAgICAgc2VsZi5fbiArPSAxCiAgICAgICAgIGlmIHNlbGYuX24gJSA1ID09IDE6Cg==' | base64 -d > /tmp/cc3.diff
+          patch -s /tmp/cc_base.py < /tmp/cc3.diff
+          NEW=$(sha256sum /tmp/cc_base.py | cut -d' ' -f1)
+          echo "新文件 sha256=$NEW"
+          [ "$NEW" = "40749ac17c218be7003f614dd7762c6477829c8cfe470cf26a426867cb2d56df" ] || { echo "::error::sha256 不匹配，拒绝落库"; exit 1; }
+          for f in caihong-control-center caihong-control-center-adw; do
+            cp /tmp/cc_base.py "packaging/caihong-control-center/tree/usr/local/bin/$f"
+            chmod 0644 "packaging/caihong-control-center/tree/usr/local/bin/$f"
+          done
+          python3 -m py_compile packaging/caihong-control-center/tree/usr/local/bin/caihong-control-center
+          git config user.name "caihong-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          git commit -m "cc: v0.3.0 系统页加入校验与回滚（两份副本同步）" -m "文件由 seed-cc3 一次性 workflow 重建：原文件 58 KB，无法单次推送。"
+          git push
