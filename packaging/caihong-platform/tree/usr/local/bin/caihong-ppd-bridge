@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""caihong-ppd-bridge —— 把 power-profiles-daemon 的档位变化转给 caihong-perf
+
+为什么需要这个：
+  본机内核没有 /sys/firmware/acpi/platform_profile，所以 PPD 的 balanced 分支
+  什么也不做；power-saver 分支要写 powersave governor，而内核只编了
+  ondemand/userspace/performance/schedutil，根本没 powersave。
+  结果是 GNOME 自带的电源面板两档全部无效（切了等于没切）。
+
+  本服务订阅 net.hadess.PowerProfiles 的 ActiveProfile，一变就直接调
+  caihong-perf 写 CPU scaling_max_freq + GPU max_freq + 刷新率。
+
+已知边界：
+  性能档不会出现在 GNOME 面板里（PPD 不列没有 platform_profile 的档），
+  只能从控制中心切。反过来，从控制中心切到性能后，GNOME 面板会仍显示“均衡”。
+  这个不一致是 PPD 的能力上限，不是 bug。
+"""
+import subprocess
+import sys
+
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+PERF = '/usr/local/sbin/caihong-perf'
+BUS_NAME = 'net.hadess.PowerProfiles'
+OBJ_PATH = '/net/hadess/PowerProfiles'
+IFACE = 'net.hadess.PowerProfiles'
+
+# PPD 的档位名和 caihong-perf 的子命令一致，直接透传。
+# performance 在 PPD 里不会出现（无 platform_profile），留着以防哪天内核补上。
+ALLOWED = {'power-saver', 'balanced', 'performance'}
+
+_last_profile = None
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def run_perf(profile, reason):
+    """同一档位重复触发不重做：控制中心切完档如果又触发一次 PPD 信号，直接忽略。"""
+    global _last_profile
+    if profile == _last_profile:
+        return
+    _last_profile = profile
+    try:
+        r = subprocess.run([PERF, profile], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f'{reason}: 调 caihong-perf 失败: {exc}')
+        return
+    out = (r.stdout or '').strip().replace('\n', ' | ')
+    err = (r.stderr or '').strip().replace('\n', ' | ')
+    log(f'{reason}: {profile} rc={r.returncode} {out} {err}')
+
+
+def on_signal(conn, sender, path, iface, signal, params):
+    try:
+        changed = params.unpack()[1]
+    except (TypeError, ValueError):
+        return
+    prof = changed.get('ActiveProfile')
+    if prof in ALLOWED:
+        run_perf(prof, 'ppd->perf')
+
+
+def read_current(conn):
+    try:
+        res = conn.call_sync(BUS_NAME, OBJ_PATH, 'org.freedesktop.DBus.Properties',
+                             'Get', GLib.Variant('(ss)', (IFACE, 'ActiveProfile')),
+                             None, Gio.DBusCallFlags.NONE, 3000, None)
+        return res.unpack()[0]
+    except GLib.Error as exc:
+        log(f'读不到 PPD 当前档位: {exc}')
+        return None
+
+
+def main():
+    try:
+        conn = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    except GLib.Error as exc:
+        log(f'连不上系统总线: {exc}')
+        return 1
+
+    cur = read_current(conn)
+    if cur is None:
+        # PPD 不存在就直接退出（0），避免 unit 反复重启刷日志。
+        return 0
+
+    if cur in ALLOWED:
+        run_perf(cur, 'startup')
+
+    conn.signal_subscribe(None, IFACE, 'PropertiesChanged', OBJ_PATH, None,
+                          Gio.DBusSignalFlags.NONE, on_signal)
+    log(f'监听 {BUS_NAME} 的档位变化，启动时 PPD = {cur}')
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
