@@ -36,7 +36,6 @@ caihong-libcamera	/usr/libexec/libcamera
 caihong-libcamera	/usr/bin/qcam
 caihong-libcamera	/usr/share/caihong/libcamera-build-info
 
-caihong-tools-qt	/usr/local/bin/caihong-charge-panel
 caihong-tools-qt	/usr/local/bin/caihong-flashlight-gui
 caihong-tools-qt	/usr/share/applications/caihong-
 
@@ -64,3 +63,8 @@ caihong-im	/usr/local/bin/caihong-im-auto
 caihong-im	/usr/local/bin/caihong-pen-rightclick.py
 caihong-im	/usr/local/sbin/caihong-clean-pogo-kde
 caihong-im	/etc/xdg/fcitx5
+
+# 手电筒：CLI 与开关脚本。GNOME 线以前两个都不存在（只在 KDE 线的镜像脚本里
+# 临时写过），控制中心与 Qt 面板点下去都是空。现在改由 caihong-platform 提供。
+caihong-platform	/usr/local/sbin/caihong-flashlight
+caihong-platform	/usr/local/bin/caihong-flashlight-toggle
