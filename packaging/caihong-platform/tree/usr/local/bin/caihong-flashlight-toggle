@@ -1,0 +1,26 @@
+#!/bin/sh
+# caihong-flashlight-toggle —— 控制中心「测试」页与 Qt 手电筒面板共用的开关
+#
+# 参数：可选亮度 0-100（默认 40）。不带参数 = 按当前状态取反。
+# 旧版把第一个参数当子命令用（caihong-flashlight-toggle toggle），那个写法从来
+# 就不成立——CLI 的第一个参数是亮度，于是真机上点开关只会弹回去。
+set -eu
+
+CLI=/usr/local/sbin/caihong-flashlight
+level=${1:-40}
+
+case "$level" in
+	''|*[!0-9]*)
+		echo "usage: caihong-flashlight-toggle [0-100]" >&2
+		exit 2
+		;;
+esac
+[ -x "$CLI" ] || { echo "缺 $CLI（caihong-platform 没装？）" >&2; exit 1; }
+
+if "$CLI" status 2>/dev/null | grep -q 'brightness=[1-9]\|led_mode: 2'; then
+	"$CLI" off
+	echo 'rear: off'
+else
+	"$CLI" on "$level"
+	echo "rear: on (${level}%)"
+fi

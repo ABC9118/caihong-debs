@@ -58,8 +58,9 @@ configure)
              /usr/local/bin/ghdl /usr/local/bin/caihong-ppd-bridge \
              /usr/local/sbin/caihong-wifi-regdom /usr/local/sbin/caihong-grow-rootfs \
              /usr/local/sbin/caihong-apt-mirror /usr/local/sbin/caihong-btkbd-guard \
-             /usr/local/sbin/caihong-perf \
-             /usr/local/bin/caihong-display-mode /usr/local/bin/caihong-drr; do
+             /usr/local/sbin/caihong-perf /usr/local/sbin/caihong-flashlight \
+             /usr/local/bin/caihong-display-mode /usr/local/bin/caihong-drr \
+             /usr/local/bin/caihong-flashlight-toggle; do
         [ -f "$f" ] && chmod 0755 "$f" 2>/dev/null || true
     done
 
