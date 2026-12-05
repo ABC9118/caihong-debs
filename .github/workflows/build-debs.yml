@@ -126,6 +126,10 @@ jobs:
           echo "镜像里 caihong-* 的 dpkg 记录数："
           ls /mnt/root/var/lib/dpkg/info/ | grep -c '^caihong-' || true
           sudo du -sh /mnt/root
+          # 镜像里的真实路径清单，一次算好：.list 里可能存在已被后装包覆盖/清理掉的路径，
+          # tar 只要遇到一个 Cannot stat 就整包失败（.16 里 caihong-boot 就是这么挂的）。
+          ( cd /mnt/root && sudo find . -mindepth 1 -printf '%P\n' ) | LC_ALL=C sort > /tmp/root-exists.txt
+          wc -l /tmp/root-exists.txt
 
       - name: 组装 staging（按 dpkg 归属抓文件）
         run: |
@@ -147,7 +151,13 @@ jobs:
               echo "$pkg: 镜像里没装，只出 tree 内容"
               continue
             fi
-            sed 's|^/||' "$lst" > "/tmp/l.$pkg"
+            sed 's|^/||' "$lst" | LC_ALL=C sort -u > "/tmp/l0.$pkg"
+            comm -23 "/tmp/l0.$pkg" /tmp/root-exists.txt > "/tmp/miss.$pkg" || true
+            if [ -s "/tmp/miss.$pkg" ]; then
+              echo "::warning::$pkg 有 $(wc -l < "/tmp/miss.$pkg") 个路径已不在镜像里，跳过："
+              head -20 "/tmp/miss.$pkg"
+            fi
+            comm -12 "/tmp/l0.$pkg" /tmp/root-exists.txt > "/tmp/l.$pkg"
             n=$(wc -l < "/tmp/l.$pkg")
             sudo mkdir -p "staging/$pkg"
             if ! sudo tar -C "$ROOT" --no-recursion -cf - -T "/tmp/l.$pkg" 2>/dev/null \
