@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""caihong-btkbd-guard —— 蓝牙键盘连上时关闭屏幕键盘自动弹出，断开时恢复。
+
+为什么要它：GNOME 的虚拟键盘只要 screen-keyboard-enabled=true，
+触摸任何输入框就会弹出来。接了蓝牙键盘之后这是纯干扰。
+
+为什么不轮询：每 30 秒跑一次 bluetoothctl 会反复唤醒蓝牙栈，
+而且解析 bluetoothctl 输出不稳。这里直接用 Gio 订阅 BlueZ 的
+ObjectManager 与 Device1.PropertiesChanged，事件驱动，不耗电。
+
+注意：它只改 screen-keyboard-enabled（自动弹出开关），
+不影响顶栏按钮——Main.keyboard.open() 是强制打开，不受这个键限制。
+"""
+
+import subprocess
+import sys
+
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib  # noqa: E402
+
+UID = 1000
+USER = 'ubuntu'
+SCHEMA = 'org.gnome.desktop.a11y.applications'
+KEY = 'screen-keyboard-enabled'
+BLUEZ = 'org.bluez'
+OM_IFACE = 'org.freedesktop.DBus.ObjectManager'
+
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+first = True
+last = None
+saved = None
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def _session_cmd(*argv):
+    return [
+        'runuser', '-u', USER, '--',
+        'env',
+        f'XDG_RUNTIME_DIR=/run/user/{UID}',
+        f'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{UID}/bus',
+    ] + list(argv)
+
+
+def read_current():
+    try:
+        p = subprocess.run(_session_cmd('gsettings', 'get', SCHEMA, KEY),
+                           capture_output=True, text=True, timeout=8)
+        return (p.stdout or '').strip() == 'true'
+    except Exception as exc:  # noqa: BLE001
+        log(f'读取 gsettings 失败: {exc}')
+        return None
+
+
+def write_value(on):
+    try:
+        p = subprocess.run(
+            _session_cmd('gsettings', 'set', SCHEMA, KEY,
+                         'true' if on else 'false'),
+            capture_output=True, text=True, timeout=8)
+        if p.returncode != 0:
+            log(f'gsettings set 失败 rc={p.returncode} '
+                f'{(p.stderr or "").strip()[:200]}')
+    except Exception as exc:  # noqa: BLE001
+        log(f'gsettings set 异常: {exc}')
+
+
+def kbd_present(objs):
+    for ifaces in objs.values():
+        dev = ifaces.get('org.bluez.Device1')
+        if not dev or not dev.get('Connected', False):
+            continue
+        icon = str(dev.get('Icon', '') or '')
+        if 'keyboard' in icon:
+            return True
+        try:
+            klass = int(dev.get('Class', 0) or 0)
+        except (TypeError, ValueError):
+            klass = 0
+        # CoD: major=1 (Peripheral) 且 minor=1 (Keyboard)
+        if ((klass >> 8) & 0x1F) == 1 and ((klass >> 4) & 0x0F) == 1:
+            return True
+    return False
+
+
+def apply_state(*_args):
+    global first, last, saved
+    try:
+        r = bus.call_sync(BLUEZ, '/', OM_IFACE, 'GetManagedObjects', None,
+                          GLib.VariantType.new('(a{oa{sa{sv}}})'),
+                          Gio.DBusCallFlags.NONE, 5000, None)
+        objs = r.unpack()[0]
+    except Exception as exc:  # noqa: BLE001
+        log(f'GetManagedObjects 失败: {exc}')
+        return
+
+    has = kbd_present(objs)
+
+    if first:
+        first = False
+        last = has
+        if has:
+            saved = read_current()
+            log('启动时已有蓝牙键盘连接，关闭屏幕键盘自动弹出')
+            write_value(False)
+        else:
+            log('启动时没有蓝牙键盘，保持当前设置不动')
+        return
+
+    if has == last:
+        return
+    last = has
+
+    if has:
+        saved = read_current()
+        log('蓝牙键盘已连接，关闭屏幕键盘自动弹出')
+        write_value(False)
+    else:
+        restore = True if saved is None else saved
+        log(f'蓝牙键盘已断开，恢复为 {restore}')
+        write_value(restore)
+        saved = None
+
+
+for sig_iface, sig_name in (
+        (OM_IFACE, 'InterfacesAdded'),
+        (OM_IFACE, 'InterfacesRemoved'),
+        ('org.bluez.Device1', 'PropertiesChanged')):
+    bus.signal_subscribe(BLUEZ, sig_iface, sig_name, None, None, 0,
+                         apply_state)
+
+apply_state()
+log('caihong-btkbd-guard 已就绪')
+GLib.MainLoop().run()
