@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=控制中心
+Name[en]=Control Center
+Comment=Caihong 控制中心，GTK4 + libadwaita
+Comment[en]=Caihong control center, GTK4 + libadwaita
+Exec=/usr/local/bin/caihong-control-center-adw
+Icon=preferences-system
+Terminal=false
+Type=Application
+Categories=System;Settings;
+Keywords=caihong;control;battery;gpu;
+StartupNotify=true
