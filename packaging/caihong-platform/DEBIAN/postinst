@@ -2,7 +2,7 @@
 set -e
 
 UNITS="caihong-adbd caihong-audio-route caihong-autocharge caihong-backlight-default \
- caihong-bluetooth-autostart caihong-boot-mark caihong-charge caihong-grow-rootfs \
+ caihong-bluetooth-autostart caihong-boot-mark caihong-charge \
  caihong-hardware-mac caihong-keyboard caihong-mark-boot-successful caihong-pen-button \
  caihong-wifi-regdom caihong-bluetooth-late-autostart.timer caihong-pen-autoconnect.timer \
  caihong-pen-charge.timer caihong-pen-pair.timer caihong-rtc-sync.timer \
@@ -22,6 +22,13 @@ configure)
     for u in $GRAPHICAL_UNITS; do
         systemctl enable "$u" >/dev/null 2>&1 || true
     done
+
+    # 根分区在产线里已经直接 mkfs 到 30 GiB，不需要开机扩容。
+    # 而且真机实测：ext4 一旦带 "clean with errors" 标记，resize2fs 在线调整
+    # 一律拒绝（报错文案却是“没有调整文件系统大小的权限”，极易误导），
+    # 这个 unit 只会每次开机失败、在启动日志里刷一行红字。直接 mask。
+    systemctl disable caihong-grow-rootfs.service >/dev/null 2>&1 || true
+    systemctl mask caihong-grow-rootfs.service >/dev/null 2>&1 || true
 
     # tree/ 新建的脚本从 git 拷过来是 644，执行位在这里补
     for f in /usr/local/bin/caihong-pwrkey-gnome.py /usr/local/bin/caihong-boot-init.sh; do
