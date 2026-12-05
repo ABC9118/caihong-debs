@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Caihong Dynamic Refresh Rate
+Comment=Drop the panel to 30 Hz while the screen is static and untouched
+Exec=/usr/local/bin/caihong-drr
+Terminal=false
+NoDisplay=true
+OnlyShowIn=GNOME;
+X-GNOME-Autostart-enabled=true
