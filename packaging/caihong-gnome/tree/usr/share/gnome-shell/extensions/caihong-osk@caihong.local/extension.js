@@ -17,6 +17,7 @@ import GObject from 'gi://GObject';
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
@@ -31,6 +32,7 @@ class OskButton extends PanelMenu.Button {
         super._init(0.0, '屏幕键盘', true);
         this._settings = settings;
         this._pendingHide = false;
+        this._retries = 0;
 
         this.add_child(new St.Icon({
             icon_name: 'input-keyboard-symbolic',
@@ -47,21 +49,37 @@ class OskButton extends PanelMenu.Button {
             kb.close();
             return Clutter.EVENT_STOP;
         }
-        if (!kb.keyboardActor) {
-            // 还没有 Keyboard 对象，先让 Shell 建一个；收起时再关回去
-            this._pendingHide = true;
-            this._settings.set_boolean(SHOW_KEYBOARD, true);
-        }
-        try {
+        if (kb.keyboardActor) {
             kb.open(Main.layoutManager.primaryIndex);
-        } catch (e) {
-            try {
-                kb.open();
-            } catch (e2) {
-                logError(e2, 'caihong-osk: 打开虚拟键盘失败');
-            }
+            return Clutter.EVENT_STOP;
         }
+        // 没有 Keyboard 对象时 open() 是空操作（KeyboardManager.open 里
+        // if (this._keyboard) this._keyboard.open()）。set_boolean 走 dconf，
+        // 'changed' 要等下一轮主循环才到 _syncEnabled，所以必须轮询等 actor 建好，
+        // 不能设完立刻 open —— 那就是「按钮点了没反应」。
+        this._pendingHide = true;
+        this._settings.set_boolean(SHOW_KEYBOARD, true);
+        this._retries = 12;
+        this._pollOpen();
         return Clutter.EVENT_STOP;
+    }
+
+    _pollOpen() {
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+            const kb = Main.keyboard;
+            if (!kb)
+                return GLib.SOURCE_REMOVE;
+            if (kb.keyboardActor) {
+                kb.open(Main.layoutManager.primaryIndex);
+                return GLib.SOURCE_REMOVE;
+            }
+            if (--this._retries <= 0) {
+                this._pendingHide = false;
+                this._settings.set_boolean(SHOW_KEYBOARD, false);
+                return GLib.SOURCE_REMOVE;
+            }
+            return GLib.SOURCE_CONTINUE;
+        });
     }
 
     _onVisibility() {
