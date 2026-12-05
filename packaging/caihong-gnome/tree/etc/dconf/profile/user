@@ -1,0 +1,6 @@
+# dconf 系统级 profile
+# 没有这个文件，/etc/dconf/db/local.d/ 下的内容全部不生效。
+# 很多 GNOME 镜像默认就有，但我们的 tree 里之前缺了，导致 00-caihong
+# 的 tap-to-click / disable-while-typing 一直没真正生效。
+user-db:user
+system-db:local
