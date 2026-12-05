@@ -1,0 +1,8 @@
+{
+  "uuid": "caihong-osk@caihong.local",
+  "name": "Caihong 屏幕键盘按钮",
+  "description": "顶栏加一个键盘图标，点击才弹出屏幕虚拟键盘，不再靠触摸输入框自动弹岀。",
+  "shell-version": ["45", "46", "47", "48"],
+  "url": "https://github.com/ABC9118/caihong-debs",
+  "version": 1
+}
