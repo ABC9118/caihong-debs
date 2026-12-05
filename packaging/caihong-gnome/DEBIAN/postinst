@@ -5,15 +5,31 @@ configure)
     # GNOME 要能睡：把 caihong-kde 的 mask 全撕掉（幂等）
     systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
     systemctl --system daemon-reload || true
-    # 编译 dconf/gschema（tree/ 带来的配置不编译不生效）
+
+    # tree/ 的新脚本从 git 拷过来是 644，执行位在这里补
+    for f in /usr/local/bin/caihong-control-center-adw; do
+        [ -f "$f" ] && chmod 0755 "$f" 2>/dev/null || true
+    done
+
+    # 编译 gschema 与 dconf（tree/ 带来的配置不编译不生效）
     if command -v glib-compile-schemas >/dev/null 2>&1; then
         glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
     fi
+    # dconf update 会把 /etc/dconf/db/local.d/ 编成 /etc/dconf/db/local，
+    # 只有 /etc/dconf/profile/user 里写了 system-db:local 才会被读
     if command -v dconf >/dev/null 2>&1; then
         dconf update >/dev/null 2>&1 || true
     fi
-    # /etc/caihong/powerkey.conf 由 tree/ 提供（conffile），不再在这里生成
-    systemctl try-restart caihong-powerkey.service >/dev/null 2>&1 || true
+
+    # 旧的 caihong-powerkey 是“弹关机菜单”路子，与短的息屏守护冲突，停掉
+    systemctl disable caihong-powerkey.service >/dev/null 2>&1 || true
+    systemctl stop caihong-powerkey.service >/dev/null 2>&1 || true
+    systemctl enable caihong-pwrkey-gnome.service >/dev/null 2>&1 || true
+    systemctl try-restart caihong-pwrkey-gnome.service >/dev/null 2>&1 || true
+
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+    fi
     ;;
 esac
 exit 0
