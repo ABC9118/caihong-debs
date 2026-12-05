@@ -163,13 +163,17 @@ class Collector:
             return None
         idle = vals[3] + vals[4]
         total = sum(vals)
+        now = time.monotonic()
         prev = self.prev_cpu
-        self.prev_cpu = (idle, total)
+        self.prev_cpu = (idle, total, now)
         if not prev:
             return None
         di = idle - prev[0]
         dt = total - prev[1]
-        if dt <= 0:
+        elapsed = now - prev[2]
+        # jiffy 只有 100 Hz，采样间隔太短时 dt 可能为 0 或被噪声淹没，
+        # 这时宁可不显示，也不要给出一个乱跳的数字。
+        if dt <= 0 or elapsed < 0.2:
             return None
         return max(0.0, min(100.0, (1.0 - di / dt) * 100.0))
 
@@ -261,29 +265,37 @@ class Collector:
 
     @staticmethod
     def protocol(fast, usb_type, diag=''):
-        # 充电协议有两个来源：PMIC 的 oneplus_fastchg_status（VOOC/PD 握手结果）
-        # 和 usb_type（方括号里是当前枚举到的充电器类型）。
-        # 前者为空时退回后者，两者都没有就留空，界面上不编造。
+        # usb_type 方括号里是“当前实际枚举到的充电器类型”，是硬件层的既成事实；
+        # fastchg 的 owner / vooc_pending 是协商过程的状态，可能长期停在 pending。
+        # 所以先用 usb_type 打底，再用 fastchg 补充“正在协商”，两者不互相覆盖。
+        # 之前把 pending 直接报成“VOOC 7.0 握手”，在普通 DCP 充电器上也会显示成
+        # VOOC，属于误报。
         text = (fast or '') + ' ' + (diag or '')
-        m = re.search(r'owner=(\w+)', text)
-        owner = m.group(1) if m else ''
-        if owner == 'vooc':
-            g = re.search(r'generation=(\d+)', text)
-            head = f'VOOC {g.group(1)}.0' if g else 'VOOC'
-            if 'vooc_pending=1' in text:
-                return head + ' 握手'
-            return head + ' 直充'
-        if owner in ('pd', 'pps'):
-            return 'PD PPS' if 'pps_available=1' in text else 'PD'
-        if owner and owner != 'unknown':
-            return owner.upper()
         m = re.search(r'\[([^\]]+)\]', usb_type or '')
-        if m:
-            kind = m.group(1)
-            return {'SDP': 'USB SDP', 'DCP': 'DCP 充电器', 'CDP': 'CDP',
+        usb_kind = m.group(1) if m else ''
+        usb_name = {'SDP': 'USB SDP', 'DCP': 'DCP 充电器', 'CDP': 'CDP',
                     'ACA': 'ACA', 'PD': 'PD', 'PD_PPS': 'PD PPS',
-                    'PD_DRP': 'PD 双角色'}.get(kind, kind)
-        return ''
+                    'PD_DRP': 'PD 双角色', 'BrickID': 'VOOC 充电器'}.get(
+                        usb_kind, usb_kind)
+
+        om = re.search(r'owner=(\w+)', text)
+        owner = om.group(1) if om else ''
+        gm = re.search(r'generation=(\d+)', text)
+        gen = f'{gm.group(1)}.0' if gm else ''
+        pending = 'vooc_pending=1' in text
+
+        if owner == 'vooc':
+            head = f'VOOC {gen}'.strip()
+            if pending:
+                return f'{usb_name or "USB"} · {head} 协商中'
+            return f'{head} 直充'
+        if owner in ('pd', 'pps'):
+            if 'pps_available=1' in text:
+                return 'PD PPS 直充'
+            return f'{usb_name or "USB"} · PD 协商中' if pending else 'PD 直充'
+        if owner and owner not in ('unknown', 'none'):
+            return f'{usb_name} · {owner.upper()}' if usb_name else owner.upper()
+        return usb_name
 
     @staticmethod
     def power(vol_key, cur_key, base):
