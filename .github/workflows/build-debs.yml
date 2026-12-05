@@ -70,8 +70,11 @@ jobs:
             V="$IN_VERSION"
           else
             D="$(TZ=Asia/Shanghai date +%Y%m%d)"
-            N=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
-                  --json tagName --jq "[.[].tagName | select(startswith(\"apt-0.$D.\"))] | length" 2>/dev/null || echo 0)
+            # 取「当天最大序号 + 1」，不能用「当天 release 个数 + 1」：
+            # 删过 tag 之后个数会小于最大号，算出来的版本号可能指向一个已经存在的 release。
+            # 前缀 apt-0.YYYYMMDD. 正好 15 个字符，.[15:] 就是序号。
+            N=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 \
+                  --json tagName --jq "[.[].tagName | select(startswith(\"apt-0.$D.\")) | .[15:] | tonumber] | max // 0" 2>/dev/null || echo 0)
             V="0.$D.$((N + 1))"
           fi
           echo "VERSION=$V" >> "$GITHUB_ENV"
@@ -236,6 +239,10 @@ jobs:
               raise SystemExit(1)
           PY
           sudo rm -f staging/caihong-platform/usr/local/bin/caihong-slotctl
+          # 上游 KDE 线残留的「切换到 Android」桌面项：Exec 指向镜像里不存在的 caihong-switch。
+          # 设备端 postinst 也会删，但这里直接从 staging 剔掉，包不再“声称拥有”一个不存在的文件
+          # （否则 dpkg -V 会一直报 missing）。等镜像里也没有它了，这一行自然变成空操作。
+          sudo rm -f staging/caihong-tools-qt/usr/share/applications/caihong-switch-to-android.desktop
           sudo mkdir -p staging/caihong-kernel/usr/share/caihong
           KREL=$(cat packaging/caihong-kernel/VERSION)
           if [ -s dist/caihong-boot-linux.img ]; then
@@ -436,11 +443,12 @@ jobs:
             echo '```'
           } > NOTES.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" \
-              --title "caihong debs $VERSION" --notes-file NOTES.md
+            # 绝不 --clobber：.15 就是这么被整包覆盖掉的（版本号倒着走，apt 永远不升）。
+            echo "::error::$TAG 已存在。撞版本号就停在这里：要重建请显式传 version，或先删掉那个 tag。"
+            exit 1
           fi
+          gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" \
+            --title "caihong debs $VERSION" --notes-file NOTES.md
 
       - name: 推送 stable 分支（在线源用）
         run: |
