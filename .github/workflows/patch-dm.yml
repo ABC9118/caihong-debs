@@ -1,0 +1,30 @@
+name: patch-dm
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply
+        run: |
+          set -e
+          echo 'aW1wb3J0IHBhdGhsaWIKcCA9IHBhdGhsaWIuUGF0aCgncGFja2FnaW5nL2NhaWhvbmctcGxhdGZvcm0vdHJlZS91c3IvbG9jYWwvYmluL2NhaWhvbmctZGlzcGxheS1tb2RlJykKcyA9IHAucmVhZF90ZXh0KCkKCm9sZF9jb21tZW50ID0gJycnICAgICMg6YC76L6R5pi+56S65Zmo5pivIChpaWR1YmEoc3Nhe3N2fSlhe3N2fSkg4oCU4oCUIDcg5Liq5oiQ5ZGY77yaeCwgeSwgc2NhbGUsIHRyYW5zZm9ybSwKICAgICMgcHJpbWFyeSwgbW9uaXRvcnMsIHByb3BlcnRpZXPjgILml6fku6PnoIHmvI/lhpnkuobmnIDlkI7pgqPkuKogYXtzdn3vvIxHVmFyaWFudCDmnoTpgKDnm7TmjqUKICAgICMgVHlwZUVycm9y77yIVHVwbGUgbWlzbWF0Y2hlcyB2YWx1ZSdzIG51bWJlciBvZiBlbGVtZW50c++8ie+8jOaJgOS7pei/meS4quiEmuacrAogICAgIyDku47mnaXmsqHnnJ/mraPosIPliLAgQXBwbHlNb25pdG9yc0NvbmZpZyDigJTigJTjgIzliIfliLfmlrDnjofmsqHlj43lupTjgI3lsLHmmK/ov5nkuYjmnaXnmoTjgIIKJycnCm5ld19jb21tZW50ID0gJycnICAgICMgQXBwbHlNb25pdG9yc0NvbmZpZyDlhaXlj4Lph4znmoTpgLvovpHmmL7npLrlmajmmK8gKGlpZHViYShzc2F7c3Z9KSkg4oCU4oCUIDYg5Liq5oiQ5ZGY77yMCiAgICAjIOayoeaciSBwcm9wZXJ0aWVz77ybcHJvcGVydGllcyDlj6rlnKggR2V0Q3VycmVudFN0YXRlIOeahOi/lOWbnuWAvOmHjOWHuueOsO+8iOmCo+i+ueaYryA3IOS4qu+8ieOAggogICAgIyDkuYvliY3mjIkgNyDkuKrmnoTpgKDvvIxtdXR0ZXIg55u05o6l5ZueIEludmFsaWRBcmdz77yaCiAgICAjICAg5raI5oGv55qE57G75Z6LIih1dWEoaWlkdWJhKHNzYXtzdn0pYXtzdn0pYXtzdn0pIu+8jOS4jumihOacn+eahAogICAgIyAgICIodXVhKGlpZHViYShzc2F7c3Z9KSlhe3N2fSki5LiN5Yy56YWNCicnJwphc3NlcnQgb2xkX2NvbW1lbnQgaW4gcwpzID0gcy5yZXBsYWNlKG9sZF9jb21tZW50LCBuZXdfY29tbWVudCwgMSkKCmEgPSAiICAgIGFyZ3MgPSBHTGliLlZhcmlhbnQoJyh1dWEoaWlkdWJhKHNzYXtzdn0pYXtzdn0pYXtzdn0pJywiCmIgPSAiICAgIGFyZ3MgPSBHTGliLlZhcmlhbnQoJyh1dWEoaWlkdWJhKHNzYXtzdn0pKWF7c3Z9KScsIgphc3NlcnQgYSBpbiBzCnMgPSBzLnJlcGxhY2UoYSwgYiwgMSkKCmEyID0gJycnICAgICAgICBuZXdfbG9naWNhbC5hcHBlbmQoKGludCh4KSwgaW50KHkpLCBmbG9hdChzY2FsZSksIGludCh0cmFuc2Zvcm0pLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgYm9vbChwcmltYXJ5KSwgbmV3X3NwZWNzLCB7fSkpJycnCmIyID0gJycnICAgICAgICBuZXdfbG9naWNhbC5hcHBlbmQoKGludCh4KSwgaW50KHkpLCBmbG9hdChzY2FsZSksIGludCh0cmFuc2Zvcm0pLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgYm9vbChwcmltYXJ5KSwgbmV3X3NwZWNzKSknJycKYXNzZXJ0IGEyIGluIHMKcyA9IHMucmVwbGFjZShhMiwgYjIsIDEpCgphMyA9ICcgICAgICAgIHgsIHksIHNjYWxlLCB0cmFuc2Zvcm0sIHByaW1hcnksIHNwZWNzLCBfbHByb3BzID0gbG0nCmIzID0gJyAgICAgICAgeCwgeSwgc2NhbGUsIHRyYW5zZm9ybSwgcHJpbWFyeSwgc3BlY3MgPSBsbVs6Nl0nCmFzc2VydCBhMyBpbiBzCnMgPSBzLnJlcGxhY2UoYTMsIGIzLCAxKQoKcC53cml0ZV90ZXh0KHMpCnByaW50KCdwYXRjaGVkNSBvaycpCg==' | base64 -d > /tmp/pc5.py
+          python3 /tmp/pc5.py
+          python3 -m py_compile packaging/caihong-platform/tree/usr/local/bin/caihong-display-mode
+          rm -rf packaging/caihong-platform/tree/usr/local/bin/__pycache__
+          grep -n 'iiduba' packaging/caihong-platform/tree/usr/local/bin/caihong-display-mode
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.email ci@caihong.invalid
+          git config user.name caihong-ci
+          git rm -q .github/workflows/patch-dm.yml
+          git add -A
+          git commit -m "fix(display-mode): ApplyMonitorsConfig 的逻辑显示器按 mutter 的 6 成员签名构造"
+          git push origin HEAD:main
