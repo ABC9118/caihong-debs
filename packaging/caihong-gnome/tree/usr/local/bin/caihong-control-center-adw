@@ -100,6 +100,7 @@ class Collector:
     def __init__(self):
         self.hw = {}
         self.prev_cpu = None
+        self.gpu_hist = []          # GPU 频率滑窗，见 gpu_usage()
         self.prev_net = None
         self.prev_net_t = None
         self._hw_index()
@@ -210,12 +211,24 @@ class Collector:
             v = rdi(GPU + '/' + key)
             if v is not None:
                 return float(v)
-        return None
+        # 这套内核对 Adreno 只暴露 devfreq，没有任何 busy 节点
+        # （kgsl-3d0 不存在，drm 下没有 gpu_busy_percentage，devfreq 无 gpu_load）。
+        # 退而求其次：用“实际工作频率 / 最高频率”做负载代理。
+        # governor（msm-adreno-tz）按负载选频，平均频率能反映负载趋势，
+        # 但它不等于真实 busy 百分比，界面上会明确标注“按频率加权”。
+        cur = rdi(GPU + '/cur_freq')
+        mx = rdi(GPU + '/max_freq')
+        if not cur or not mx:
+            return None
+        self.gpu_hist.append(cur)
+        if len(self.gpu_hist) > 30:
+            self.gpu_hist.pop(0)
+        avg = sum(self.gpu_hist) / len(self.gpu_hist)
+        return max(0.0, min(100.0, avg * 100.0 / mx))
 
     def gpu_usage_known(self):
-        return os.path.isdir('/sys/class/kgsl/kgsl-3d0') or \
-            os.path.exists('/sys/class/drm/card0/device/gpu_busy_percentage') or \
-            os.path.exists(GPU + '/gpu_load')
+        # 无论有没有 busy 节点，gpu_usage() 都有频率加权兜底，所以恒为 True。
+        return True
 
     def memory(self):
         info = {}
@@ -523,7 +536,7 @@ class OverviewPage(Gtk.Box):
         self.c_fcpu = ChartCard('CPU 频率', [C_BLUE], zero_base=True)
         self.c_fgpu = ChartCard('GPU 频率', [C_PURPLE], zero_base=True)
         self.c_ucpu = ChartCard('CPU 使用率', [C_BLUE], fixed=(0, 100))
-        self.c_ugpu = ChartCard('GPU 使用率', [C_PURPLE], fixed=(0, 100))
+        self.c_ugpu = ChartCard('GPU 负载', [C_PURPLE], fixed=(0, 100))
         self.c_mem = ChartCard('内存', [C_TEAL], fixed=(0, 100))
         self.c_net = ChartCard('网络', [C_TEAL, C_GRAY], zero_base=True, fill=False)
 
@@ -623,11 +636,9 @@ class OverviewPage(Gtk.Box):
                         ucpu)
         ugpu = s['ugpu']
         if ugpu is not None:
-            why = '100 分制'
-        elif s.get('gpu_src'):
-            why = '节点读不到'
+            why = '按频率加权（无 busy 节点）'
         else:
-            why = '内核未暴露'
+            why = 'GPU 频率节点读不到'
         self.c_ugpu.set(f'{ugpu:.0f}%' if ugpu is not None else '—', why, ugpu)
 
         m = s['mem']
