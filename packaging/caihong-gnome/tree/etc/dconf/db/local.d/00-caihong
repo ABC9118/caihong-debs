@@ -35,3 +35,9 @@ screen-keyboard-enabled=false
 power-button-action='nothing'
 sleep-inactive-ac-type='nothing'
 ambient-enabled=false
+
+# 扩展启用表：写在 system-db 里才能做到「装机即启用」，
+# 否则扩展文件虽然在 /usr/share/gnome-shell/extensions 下，但不会被加载。
+# touchup 由 caihong-gnome 的 postinst 从 extensions.gnome.org 取回。
+[org/gnome/shell]
+enabled-extensions=['ubuntu-dock@ubuntu.com', 'ding@rastersoft.com', 'tiling-assistant@ubuntu.com', 'ubuntu-appindicators@ubuntu.com', 'snapd-prompting@canonical.com', 'snapd-search-provider@canonical.com', 'web-search-provider@ubuntu.com', 'caihong-osk@caihong.local', 'touchup@mityax']
