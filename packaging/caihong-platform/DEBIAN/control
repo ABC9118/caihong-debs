@@ -1,13 +1,13 @@
 Package: caihong-platform
-Version: 0.1.3
+Version: 0.1.4
 Architecture: arm64
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: admin
 Priority: optional
 Depends: systemd, udev, kmod, e2fsprogs, network-manager, bluez,
- alsa-ucm-conf, iio-sensor-proxy, python3, polkitd, zstd, dosfstools, iw,
- util-linux-extra
+ alsa-ucm-conf, iio-sensor-proxy, python3, python3-gi, polkitd, zstd,
+ dosfstools, iw, util-linux-extra
 Replaces: bluez, alsa-ucm-conf
 Recommends: openssh-server, chrony, power-profiles-daemon | tuned
 Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
@@ -22,6 +22,10 @@ Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
  iw is a hard dependency: caihong-wifi-regdom / caihong-wifi-regdom.service
  用它把监管域从 CN 改成 world（00）。wcn7850 固件对 CN 执行得太严，
  会把 5GHz 非 DFS 信道整个从 phy 里抹掉。
+ .
+ python3-gi is a hard dependency: caihong-display-mode talks to
+ org.gnome.Mutter.DisplayConfig over the session D-Bus, and the control
+ centre calls it through pkexec for live refresh-rate switching.
  .
  util-linux-extra is a hard dependency for hwclock; chrony is a Recommends
  because systemd-timesyncd may own the clock on some images.

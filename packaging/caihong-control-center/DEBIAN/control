@@ -1,0 +1,38 @@
+Package: caihong-control-center
+Version: 0.0.0
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: utils
+Priority: optional
+Depends: python3, python3-gi, python3-cairo, python3-gi-cairo,
+ gir1.2-gtk-4.0, gir1.2-adw-1
+Replaces: caihong-tools-qt (<< 0.20261205.20), caihong-gnome (<< 0.20261205.20)
+Breaks: caihong-tools-qt (<< 0.20261205.20), caihong-gnome (<< 0.20261205.20)
+Description: caihong control center (GTK4 + libadwaita)
+ The single graphical entry point for the OnePlus Pad Pro (caihong):
+ charge limit, power profile, refresh rate, system switch, pen/backlight,
+ logs, plus a fullscreen colour-bars page for judging panel defects and
+ the 120Hz tearing.
+ .
+ One program, two file names: caihong-control-center (canonical) and
+ caihong-control-center-adw (kept because existing .desktop files and
+ scripts reference it). They are two independent copies, not a symlink,
+ so either can be edited without touching the other. At runtime the
+ application id is picked from argv[0] (io.github.abc9118.CaihongControl
+ vs ...CaihongControlAdw) so both can be started in the same session.
+ .
+ This package replaces the GUI previously shipped by caihong-tools-qt
+ (PyQt6) and caihong-gnome (standalone Adw build). The two old files are
+ gone from those packages, hence Replaces/Breaks.
+ .
+ Every privileged action goes through pkexec: caihong-ctl for the sysfs
+ knobs, caihong-display-mode (caihong-platform) for refresh rate, and
+ caihong-boot for the Android slot switch. The GUI itself never writes
+ sysfs directly except for read-only sampling.
+ .
+ python3-cairo 和 python3-gi-cairo 都要装：前者是 pycairo 本体，后者提供
+ GObject 与 cairo.Context 之间的 foreign struct 转换器。只装前者时
+ Gtk.DrawingArea 的 draw callback 会抛
+ "Couldn't find foreign struct converter for 'cairo.Context'"，
+ 表现是概览页一张折线都画不出来。

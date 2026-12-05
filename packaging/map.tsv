@@ -38,8 +38,13 @@ caihong-libcamera	/usr/share/caihong/libcamera-build-info
 
 caihong-tools-qt	/usr/local/bin/caihong-charge-panel
 caihong-tools-qt	/usr/local/bin/caihong-flashlight-gui
-caihong-tools-qt	/usr/local/bin/caihong-control-center
 caihong-tools-qt	/usr/share/applications/caihong-
+
+# 控制中心是独立包：两条精确路径比上面的前缀更长，按最长前缀优先会赢
+caihong-control-center	/usr/local/bin/caihong-control-center
+caihong-control-center	/usr/local/bin/caihong-control-center-adw
+caihong-control-center	/usr/share/applications/caihong-control-center.desktop
+caihong-control-center	/usr/share/applications/caihong-control-center-adw.desktop
 
 caihong-kde	/etc/sddm.conf.d
 caihong-kde	/etc/xdg/kwalletrc

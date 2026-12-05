@@ -1,20 +1,21 @@
 Package: caihong-desktop-gnome
-Version: 0.2.0
+Version: 0.2.1
 Architecture: arm64
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: metapackages
 Priority: optional
-Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-gnome, caihong-tools-qt
+Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-gnome, caihong-tools-qt, caihong-control-center
 Recommends: gnome-shell-extension-appindicator, gnome-shell-extension-gesture-improvements, gnome-shell-extension-kimpanel, gnome-shell-extension-manager
 Description: caihong desktop metapackage (GNOME)
  Pulls in device support plus the GNOME desktop integration. This is the
  package the GNOME image installs; caihong-gnome provides the GDM config,
  dconf defaults, and gschema overrides.
  .
- caihong-tools-qt is a hard dependency: it ships caihong-control-center,
- which is the only graphical way to set the charge limit and switch power
- profiles. Without it the image has no control panel at all.
+ caihong-control-center is a hard dependency: it is the only graphical way
+ to set the charge limit, pick a power profile and switch refresh rate.
+ caihong-tools-qt stays because it still ships caihong-ctl (the pkexec
+ backend) and the charge/flashlight Qt panels.
  .
  The GNOME Shell extensions are Recommends (not Depends) on purpose: a
  missing or renamed extension package must not block the whole metapackage
