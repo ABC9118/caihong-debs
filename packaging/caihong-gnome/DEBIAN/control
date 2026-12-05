@@ -1,12 +1,12 @@
 Package: caihong-gnome
-Version: 0.1.0
+Version: 0.2.0
 Architecture: all
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: gnome
 Priority: optional
-Depends: caihong-platform, gnome-shell, gnome-session, gdm3,
- nautilus, gnome-terminal
+Depends: caihong-platform, gnome-shell, gnome-session, gdm3, nautilus,
+ python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
 Recommends: caihong-desktop-gnome
 Conflicts: caihong-kde
 Description: GNOME defaults for caihong
@@ -14,3 +14,10 @@ Description: GNOME defaults for caihong
  on GNOME sleep/suspend must stay usable, so this package unmasks the
  sleep targets that caihong-kde masks, and hands the power key back to
  logind/the PMIC instead of stealing short presses.
+ .
+ Also ships caihong-control-center-adw (GTK4 + libadwaita), which is why
+ python3-gi / gir1.2-gtk-4.0 / gir1.2-adw-1 are hard dependencies.
+ .
+ gnome-terminal is deliberately NOT a dependency: Ubuntu 26.04 ships
+ gnome-console (kgx) as the default terminal, and pulling gnome-terminal
+ in addition produced two terminal entries.
