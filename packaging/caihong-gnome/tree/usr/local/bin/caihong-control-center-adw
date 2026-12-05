@@ -1129,6 +1129,74 @@ LOG_SCOPES = [
 LOG_LINES = [80, 200, 500, 1000]
 
 
+class InputPage(Adw.PreferencesPage):
+    def __init__(self, toast):
+        super().__init__()
+        self.set_title('输入')
+        self.set_icon_name('input-keyboard-symbolic')
+        self.toast = toast
+        self._syncing = False
+
+        g1 = Adw.PreferencesGroup(
+            title='屏幕虚拟键盘',
+            description='关掉之后触摸输入框也不会自动弹出；接了蓝牙键盘建议保持关闭')
+        self.add(g1)
+
+        self.sk = Adw.SwitchRow(title='触摸时自动弹出')
+        self.sk.set_subtitle('读取中…')
+        self.sk.connect('notify::active', self._on_switch)
+        g1.add(self.sk)
+
+        g2 = Adw.PreferencesGroup(title='键盘布局')
+        self.add(g2)
+        self.layouts = Adw.ActionRow(title='当前输入源')
+        self.layouts.set_subtitle('—')
+        g2.add(self.layouts)
+
+    @staticmethod
+    def _gget(schema, key):
+        try:
+            p = subprocess.run(['gsettings', 'get', schema, key],
+                               capture_output=True, text=True, timeout=5)
+            return (p.stdout or '').strip()
+        except Exception:  # noqa: BLE001
+            return ''
+
+    @staticmethod
+    def _gset(schema, key, value):
+        try:
+            subprocess.run(['gsettings', 'set', schema, key, value],
+                           capture_output=True, text=True, timeout=5,
+                           check=False)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _subtitle(self, on):
+        return '开启：触摸输入框自动弹出' if on else '关闭：需要手动唤起'
+
+    def refresh(self):
+        on = self._gget('org.gnome.desktop.a11y.applications',
+                        'screen-keyboard-enabled') == 'true'
+        self._syncing = True
+        self.sk.set_active(on)
+        self._syncing = False
+        self.sk.set_subtitle(self._subtitle(on))
+        lay = self._gget('org.gnome.desktop.input-sources', 'sources')
+        self.layouts.set_subtitle(lay[:120] or '—')
+
+    def _on_switch(self, row, _param):
+        if self._syncing:
+            return
+        on = row.get_active()
+        self._gset('org.gnome.desktop.a11y.applications',
+                   'screen-keyboard-enabled', 'true' if on else 'false')
+        row.set_subtitle(self._subtitle(on))
+        self.toast('屏幕键盘已' + ('开启' if on else '关闭'))
+
+    def tick(self):
+        pass
+
+
 class LogsPage(Adw.PreferencesPage):
     def __init__(self, toast):
         super().__init__()
@@ -1321,6 +1389,7 @@ class MainWindow(Adw.ApplicationWindow):
             'performance': PerformancePage(toast),
             'charging': ChargingPage(toast),
             'display': DisplayPage(toast),
+            'input': InputPage(toast),
             'logs': LogsPage(toast),
         }
 
@@ -1338,7 +1407,8 @@ class MainWindow(Adw.ApplicationWindow):
         listbox.add_css_class('navigation-sidebar')
         listbox.connect('row-selected', self._on_row)
 
-        order = ['overview', 'switch', 'performance', 'charging', 'display', 'logs']
+        order = ['overview', 'switch', 'performance', 'charging',
+                 'display', 'input', 'logs']
         self._rows = []
         for key in order:
             page = self.pages[key]
