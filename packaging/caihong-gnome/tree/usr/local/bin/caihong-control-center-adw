@@ -2,21 +2,26 @@
 """Caihong 控制中心（GTK4 + libadwaita）
 
 与 PyQt6 版并存，独立图标「控制中心（新版）」。
-后端完全复用 /usr/local/bin/caihong-ctl，本文件不实现硬件写逻辑。
+后端复用 /usr/local/bin/caihong-ctl 与 /usr/bin/caihong-boot，本文件不实现硬件写逻辑。
 
-页面：概览 / 性能 / 充电 / 显示 / 镜像 / 日志
+页面：概览 / 系统切换 / 性能 / 充电 / 显示 / 日志
 
 设计约束：
 - 所有 sysfs 读都可能失败，一律返回 None，界面显示“—”而不是崩
 - 写操作走 pkexec，异步，不阻 GUI 线程
-- 当前可见页每 2s 轮询一次，不可见页不跑
+- 概览每张卡带 90 点迷你折线，1 秒采样、2 秒重绘
+- 充电状态以 battery/status 为准，不看 usb/online —— VOOC 走 charge pump，
+  usb/online 恒为 0，用它判断会把“正在快充”显示成“电池供电”
+- 刷新率直接调 caihong-display-mode（同会话，不需要 pkexec）
 """
 
 import glob
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import time
 
 import gi
 
@@ -24,20 +29,39 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 gi.require_version('Gio', '2.0')
 gi.require_version('GLib', '2.0')
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+gi.require_version('Gdk', '4.0')
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 APP_ID = 'io.github.abc9118.CaihongControlAdw'
 CTL = '/usr/local/bin/caihong-ctl'
 DISPMODE = '/usr/local/bin/caihong-display-mode'
+BOOTCTL = '/usr/bin/caihong-boot'
 
 BAT = '/sys/class/power_supply/qcom-battmgr-bat'
 USB = '/sys/class/power_supply/qcom-battmgr-usb'
+CP = '/sys/class/power_supply/sc8547-0-6f'
+PMIC = '/sys/devices/platform/pmic-glink/pmic_glink.power-supply.0'
+FASTCHG = PMIC + '/oneplus_fastchg_status'
+DIAG = PMIC + '/oneplus_charge_control_status'
 GPU = '/sys/class/devfreq/3d00000.gpu'
 BL = '/sys/class/backlight/ktz8866-backlight'
 CPUFREQ = '/sys/devices/system/cpu/cpufreq'
+BOOTSTORE = '/bootstore'
 
 PROFILES = ['省电', '均衡', '性能']
 PROFILE_KEYS = ['power-saver', 'balanced', 'performance']
+
+HISTORY = 90          # 采样点数（1s 一点 = 90 秒窗口）
+TICK_MS = 1000
+
+# 主题色（Adwaita 调色板），(r, g, b, a) 0..1
+C_BLUE = (0.21, 0.52, 0.89, 1.0)
+C_GREEN = (0.20, 0.72, 0.35, 1.0)
+C_ORANGE = (0.90, 0.49, 0.13, 1.0)
+C_PURPLE = (0.57, 0.42, 0.87, 1.0)
+C_RED = (0.88, 0.30, 0.28, 1.0)
+C_TEAL = (0.18, 0.67, 0.68, 1.0)
+C_GRAY = (0.55, 0.56, 0.58, 1.0)
 
 
 # ---------------------------------------------------------------- sysfs 读
@@ -55,84 +79,6 @@ def rdi(path, default=None):
         return default
 
 
-def battery():
-    return {
-        'cap': rdi(BAT + '/capacity'),
-        'status': rd(BAT + '/status'),
-        'cur': rdi(BAT + '/current_now'),
-        'vol': rdi(BAT + '/voltage_now'),
-        'end': rdi(BAT + '/charge_control_end_threshold'),
-    }
-
-
-def usb_online():
-    return rd(USB + '/online') == '1'
-
-
-def power_watts():
-    """电压µV × 电流µA = pW，除 1e12 得 W。"""
-    b = battery()
-    cur, vol = b.get('cur'), b.get('vol')
-    if not cur or not vol:
-        return None
-    return vol * cur / 1e12
-
-
-def cpu_temp_c():
-    for zone in sorted(glob.glob('/sys/class/thermal/thermal_zone*')):
-        kind = rd(zone + '/type').lower()
-        if any(k in kind for k in ('cpu', 'soc', 'apc', 'tsens')):
-            val = rdi(zone + '/temp')
-            if val and val > 0:
-                return val / 1000.0
-    return None
-
-
-def cpu_freqs_mhz():
-    out = []
-    for pol in sorted(glob.glob(CPUFREQ + '/policy*')):
-        cur = rdi(pol + '/scaling_cur_freq')
-        mx = rdi(pol + '/cpuinfo_max_freq')
-        if cur:
-            out.append((cur / 1000.0, (mx or 0) / 1000.0))
-    return out
-
-
-def gpu_state():
-    return {
-        'cur': (rdi(GPU + '/cur_freq') or 0) / 1e6,
-        'max': (rdi(GPU + '/max_freq') or 0) / 1e6,
-    }
-
-
-def mem_state():
-    info = {}
-    try:
-        with open('/proc/meminfo') as fh:
-            for line in fh:
-                key, _, rest = line.partition(':')
-                info[key] = int(rest.split()[0]) * 1024
-    except (OSError, ValueError, IndexError):
-        return None, None
-    total = info.get('MemTotal')
-    avail = info.get('MemAvailable')
-    if not total:
-        return None, None
-    if avail is None:
-        return total, None
-    return total, total - avail
-
-
-def net_state():
-    for iface in sorted(glob.glob('/sys/class/net/*')):
-        name = os.path.basename(iface)
-        if name == 'lo':
-            continue
-        if rd(iface + '/operstate') == 'up':
-            return name
-    return None
-
-
 def human_bytes(n):
     if n is None:
         return '—'
@@ -147,68 +93,358 @@ def human_bytes(n):
     return f'{val:.1f} TiB'
 
 
-# ---------------------------------------------------------------- 后端调用
-def ctl_async(args, callback=None):
-    """异步跑 pkexec caihong-ctl，回调 (ok, text)。"""
-    try:
-        proc = Gio.Subprocess.new(
-            ['pkexec', CTL] + list(args),
-            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
-    except GLib.Error as exc:
-        if callback:
-            callback(False, str(exc))
-        return
+# ---------------------------------------------------------------- 指标采集
+class Collector:
+    """把散在各处的 sysfs 拍平成一次快照。任何一项读不到就是 None。"""
 
-    def _done(p, res):
-        ok = p.get_successful()
+    def __init__(self):
+        self.hw = {}
+        self.prev_cpu = None
+        self.prev_net = None
+        self.prev_net_t = None
+        self._hw_index()
+
+    def _hw_index(self):
+        idx = {}
+        for d in glob.glob('/sys/class/hwmon/hwmon*'):
+            try:
+                name = pathlib.Path(d, 'name').read_text().strip()
+            except OSError:
+                continue
+            idx.setdefault(name, d)
+        self.hw = idx
+
+    def _temp(self, name):
+        d = self.hw.get(name)
+        if not d or not os.path.isdir(d):
+            return None
+        val = rdi(d + '/temp1_input')
+        if val is None:
+            return None
+        return val / 1000.0
+
+    def cpu_temp(self):
+        vals = []
+        for i in range(8):
+            for suffix in ('_thermal', '_top_thermal', '_middle_thermal'):
+                t = self._temp(f'cpu{i}{suffix}')
+                if t is not None:
+                    vals.append(t)
+                    break
+        return max(vals) if vals else None
+
+    def gpu_temp(self):
+        return self._temp('gpuss0_thermal')
+
+    def cpu_freq_ghz(self):
+        best = None
+        for pol in sorted(glob.glob(CPUFREQ + '/policy*')):
+            cur = rdi(pol + '/scaling_cur_freq')
+            if cur:
+                if best is None or cur > best:
+                    best = cur
+        return (best / 1e6) if best else None
+
+    def cpu_usage(self):
         try:
-            _s, out, err = p.communicate_utf8_finish(res)
-        except GLib.Error as exc:
-            out, err = '', str(exc)
-        if callback:
-            callback(ok, (out or '') + (err or ''))
+            with open('/proc/stat') as fh:
+                line = fh.readline()
+        except OSError:
+            return None
+        parts = line.split()
+        if not parts or parts[0] != 'cpu' or len(parts) < 8:
+            return None
+        try:
+            vals = [int(x) for x in parts[1:9]]
+        except ValueError:
+            return None
+        idle = vals[3] + vals[4]
+        total = sum(vals)
+        prev = self.prev_cpu
+        self.prev_cpu = (idle, total)
+        if not prev:
+            return None
+        di = idle - prev[0]
+        dt = total - prev[1]
+        if dt <= 0:
+            return None
+        return max(0.0, min(100.0, (1.0 - di / dt) * 100.0))
 
-    proc.communicate_utf8_async(None, None, _done)
+    def gpu_freq_mhz(self):
+        cur = rdi(GPU + '/cur_freq')
+        return (cur / 1e6) if cur else None
+
+    def gpu_limit_mhz(self):
+        mx = rdi(GPU + '/max_freq')
+        return (mx / 1e6) if mx else None
+
+    def gpu_usage(self):
+        for key in ('gpu_load', 'load', 'busy_percent', 'utilisation'):
+            v = rdi(GPU + '/' + key)
+            if v is not None:
+                return float(v)
+        return None
+
+    def memory(self):
+        info = {}
+        try:
+            with open('/proc/meminfo') as fh:
+                for line in fh:
+                    key, _, rest = line.partition(':')
+                    info[key] = int(rest.split()[0]) * 1024
+        except (OSError, ValueError, IndexError):
+            return None
+        total = info.get('MemTotal')
+        if not total:
+            return None
+        avail = info.get('MemAvailable')
+        used = (total - avail) if avail is not None else None
+        pct = (used / total * 100.0) if used is not None else None
+        return {'pct': pct, 'used': used, 'total': total}
+
+    def net_iface(self):
+        best = None
+        for d in sorted(glob.glob('/sys/class/net/*')):
+            name = os.path.basename(d)
+            if name == 'lo':
+                continue
+            if rd(d + '/operstate') in ('up', 'unknown') and not name.startswith('p2p'):
+                if best is None or name.startswith('wl'):
+                    best = name
+        return best
+
+    def net_rates(self, iface):
+        if not iface:
+            return None
+        base = '/sys/class/net/' + iface + '/statistics/'
+        rx = rdi(base + 'rx_bytes')
+        tx = rdi(base + 'tx_bytes')
+        if rx is None or tx is None:
+            return None
+        now = time.monotonic()
+        prev = self.prev_net
+        prev_t = self.prev_net_t
+        self.prev_net = (rx, tx)
+        self.prev_net_t = now
+        if not prev or prev_t is None:
+            return (0.0, 0.0)
+        dt = max(0.2, now - prev_t)
+        return (max(0.0, (rx - prev[0]) / dt), max(0.0, (tx - prev[1]) / dt))
+
+    @staticmethod
+    def protocol(fast, usb_type):
+        m = re.search(r'owner=(\w+)', fast or '')
+        owner = m.group(1) if m else ''
+        if owner:
+            if owner == 'vooc':
+                g = re.search(r'generation=(\d+)', fast)
+                head = f'VOOC {g.group(1)} 代' if g else 'VOOC'
+                if 'vooc_pending=1' in fast:
+                    return head + '（握手）'
+                return head
+            if owner in ('pd', 'pps'):
+                if 'pps_available=1' in fast:
+                    return 'PD PPS'
+                return 'PD'
+            if owner == 'unknown':
+                return ''
+            return owner.upper()
+        m = re.search(r'\[([^\]]+)\]', usb_type or '')
+        if m:
+            kind = m.group(1)
+            return {'SDP': 'USB SDP', 'DCP': 'DCP 充电器',
+                    'CDP': 'CDP', 'ACA': 'ACA', 'PD': 'PD'}.get(kind, kind)
+        return ''
+
+    @staticmethod
+    def power(vol_key, cur_key, base):
+        vol = rdi(base + '/' + vol_key)
+        cur = rdi(base + '/' + cur_key)
+        if not vol or not cur:
+            return None
+        return vol * cur / 1e12
+
+    @staticmethod
+    def _behaviour():
+        raw = rd(BAT + '/charge_behaviour')
+        m = re.search(r'\[([^\]]+)\]', raw)
+        return m.group(1) if m else raw
+
+    def snapshot(self):
+        if not self.hw:
+            self._hw_index()
+        iface = self.net_iface()
+        bstatus = rd(BAT + '/status')
+        return {
+            'cap': rdi(BAT + '/capacity'),
+            'status': bstatus,
+            'end': rdi(BAT + '/charge_control_end_threshold'),
+            'start': rdi(BAT + '/charge_control_start_threshold'),
+            'behaviour': self._behaviour(),
+            'pw_batt': self.power('voltage_now', 'current_now', BAT),
+            'pw_cp': self.power('voltage_now', 'current_now', CP),
+            'proto': self.protocol(rd(FASTCHG), rd(USB + '/usb_type')),
+            'tcpu': self.cpu_temp(),
+            'tgpu': self.gpu_temp(),
+            'fcpu': self.cpu_freq_ghz(),
+            'fgpu': self.gpu_freq_mhz(),
+            'fgpu_max': self.gpu_limit_mhz(),
+            'ucpu': self.cpu_usage(),
+            'ugpu': self.gpu_usage(),
+            'mem': self.memory(),
+            'net': self.net_rates(iface),
+            'iface': iface,
+            'diag': rd(DIAG),
+        }
 
 
-# ---------------------------------------------------------------- 小组件
-class MetricCard(Gtk.Box):
-    """大数字卡片，模仿 gnome-resources 的 tile。"""
+# ---------------------------------------------------------------- 迷你折线
+class Sparkline(Gtk.DrawingArea):
+    """固定高度折线，最新点贴右边缘，支持多系列叠加。"""
 
-    def __init__(self, title):
+    def __init__(self, colors, fixed=None, zero_base=False, fill=True):
+        super().__init__()
+        self.set_content_height(54)
+        self.set_hexpand(True)
+        self.colors = colors
+        self.bufs = [[] for _ in colors]
+        self.fixed = fixed          # (lo, hi) 固定量程，None 则自动
+        self.zero_base = zero_base
+        self.fill = fill
+        self.set_draw_func(self._draw)
+
+    def push(self, *values):
+        for i, v in enumerate(values[:len(self.bufs)]):
+            buf = self.bufs[i]
+            buf.append(v)
+            if len(buf) > HISTORY:
+                del buf[0:len(buf) - HISTORY]
+        self.queue_draw()
+
+    def clear(self):
+        for buf in self.bufs:
+            buf.clear()
+        self.queue_draw()
+
+    def _range(self):
+        if self.fixed:
+            return self.fixed
+        vals = [v for buf in self.bufs for v in buf if v is not None]
+        if not vals:
+            return 0.0, 1.0
+        lo, hi = min(vals), max(vals)
+        if self.zero_base:
+            lo = min(0.0, lo)
+        if hi - lo < 1e-6:
+            hi = lo + 1.0
+        pad = (hi - lo) * 0.15
+        return lo - pad, hi + pad
+
+    def _draw(self, _area, cr, w, h):
+        cr.set_source_rgba(1, 1, 1, 0.03)
+        cr.rectangle(0, 0, w, h)
+        cr.fill()
+
+        cr.set_line_width(1)
+        cr.set_source_rgba(1, 1, 1, 0.07)
+        for i in (1, 2):
+            y = h * i / 3.0
+            cr.move_to(0, y)
+            cr.line_to(w, y)
+            cr.stroke()
+
+        lo, hi = self._range()
+        span = (hi - lo) or 1.0
+        n = HISTORY
+
+        for idx, buf in enumerate(self.bufs):
+            if len(buf) < 2:
+                continue
+            r, g, b, a = self.colors[idx]
+            off = n - len(buf)
+            pts = []
+            for i, v in enumerate(buf):
+                if v is None:
+                    continue
+                x = w * (off + i) / max(1, n - 1)
+                y = h - (v - lo) / span * h
+                pts.append((x, max(0.0, min(float(h), y))))
+            if len(pts) < 2:
+                continue
+
+            if self.fill:
+                cr.move_to(pts[0][0], h)
+                for x, y in pts:
+                    cr.line_to(x, y)
+                cr.line_to(pts[-1][0], h)
+                cr.close_path()
+                cr.set_source_rgba(r, g, b, 0.12)
+                cr.fill()
+
+            cr.set_line_width(1.8)
+            cr.set_line_cap(1)      # cairo.LINE_CAP_ROUND
+            cr.set_line_join(1)     # cairo.LINE_JOIN_ROUND
+            cr.set_source_rgba(r, g, b, a)
+            cr.move_to(*pts[0])
+            for x, y in pts[1:]:
+                cr.line_to(x, y)
+            cr.stroke()
+
+            # 末端亮点
+            lx, ly = pts[-1]
+            cr.arc(lx, ly, 2.2, 0, 6.2832)
+            cr.set_source_rgba(r, g, b, 1.0)
+            cr.fill()
+
+
+class ChartCard(Gtk.Box):
+    """标题 + 当前值 + 折线 + 副标题。"""
+
+    def __init__(self, title, colors, fixed=None, zero_base=False, fill=True):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.add_css_class('card')
-        self.set_margin_top(6)
-        self.set_margin_bottom(6)
-        self.set_margin_start(6)
-        self.set_margin_end(6)
+        self.set_margin_top(5)
+        self.set_margin_bottom(5)
+        self.set_margin_start(5)
+        self.set_margin_end(5)
+        self.set_hexpand(True)
 
-        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        inner.set_margin_top(14)
-        inner.set_margin_bottom(14)
-        inner.set_margin_start(16)
-        inner.set_margin_end(16)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        inner.set_margin_top(12)
+        inner.set_margin_bottom(10)
+        inner.set_margin_start(14)
+        inner.set_margin_end(14)
 
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         cap = Gtk.Label(label=title, xalign=0)
         cap.add_css_class('caption')
         cap.add_css_class('dim-label')
-
-        self.value = Gtk.Label(label='—', xalign=0)
-        self.value.add_css_class('title-1')
+        cap.set_hexpand(True)
+        self.value = Gtk.Label(label='—', xalign=1)
+        self.value.add_css_class('title-4')
         self.value.add_css_class('numeric')
+        head.append(cap)
+        head.append(self.value)
+
+        self.chart = Sparkline(colors, fixed=fixed, zero_base=zero_base, fill=fill)
 
         self.sub = Gtk.Label(label=' ', xalign=0)
         self.sub.add_css_class('caption')
         self.sub.add_css_class('dim-label')
+        self.sub.set_ellipsize(3)
 
-        inner.append(cap)
-        inner.append(self.value)
+        inner.append(head)
+        inner.append(self.chart)
         inner.append(self.sub)
         self.append(inner)
 
-    def set(self, text, sub=''):
-        self.value.set_label(text)
+    def set(self, value, sub='', *series):
+        self.value.set_label(value)
         self.sub.set_label(sub or ' ')
+        try:
+            self.chart.push(*series)
+        except TypeError:
+            pass
 
 
 # ---------------------------------------------------------------- 概览页
@@ -217,29 +453,35 @@ class OverviewPage(Adw.PreferencesPage):
         super().__init__()
         self.set_title('概览')
         self.set_icon_name('utilities-system-monitor-symbolic')
+        self.col = Collector()
 
         group = Adw.PreferencesGroup(title='实时状态')
+        group.set_description('最近 90 秒，每秒采样一次')
         self.add(group)
 
         flow = Gtk.FlowBox()
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        flow.set_max_children_per_line(3)
+        flow.set_max_children_per_line(4)
         flow.set_min_children_per_line(2)
         flow.set_homogeneous(True)
-        flow.set_row_spacing(6)
-        flow.set_column_spacing(6)
+        flow.set_row_spacing(4)
+        flow.set_column_spacing(4)
 
-        self.c_battery = MetricCard('电量')
-        self.c_power = MetricCard('功率')
-        self.c_temp = MetricCard('CPU 温度')
-        self.c_cpu = MetricCard('CPU')
-        self.c_gpu = MetricCard('GPU')
-        self.c_mem = MetricCard('内存')
-        self.c_net = MetricCard('网络')
-        self.c_charge = MetricCard('充电上限')
+        self.c_batt = ChartCard('电量', [C_GREEN], fixed=(0, 100))
+        self.c_power = ChartCard('功率', [C_TEAL, C_ORANGE],
+                                 zero_base=True, fill=False)
+        self.c_tcpu = ChartCard('CPU 温度', [C_RED], zero_base=True)
+        self.c_tgpu = ChartCard('GPU 温度', [C_ORANGE], zero_base=True)
+        self.c_fcpu = ChartCard('CPU 频率', [C_BLUE], zero_base=True)
+        self.c_fgpu = ChartCard('GPU 频率', [C_PURPLE], zero_base=True)
+        self.c_ucpu = ChartCard('CPU 使用率', [C_BLUE], fixed=(0, 100))
+        self.c_ugpu = ChartCard('GPU 使用率', [C_PURPLE], fixed=(0, 100))
+        self.c_mem = ChartCard('内存', [C_TEAL], fixed=(0, 100))
+        self.c_net = ChartCard('网络', [C_TEAL, C_GRAY], zero_base=True, fill=False)
 
-        for card in (self.c_battery, self.c_power, self.c_temp, self.c_cpu,
-                     self.c_gpu, self.c_mem, self.c_net, self.c_charge):
+        for card in (self.c_batt, self.c_power, self.c_tcpu, self.c_tgpu,
+                     self.c_fcpu, self.c_fgpu, self.c_ucpu, self.c_ugpu,
+                     self.c_mem, self.c_net):
             flow.append(card)
 
         wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -250,49 +492,196 @@ class OverviewPage(Adw.PreferencesPage):
         row.set_child(wrap)
         group.add(row)
 
+    @staticmethod
+    def _fmt_temp(v):
+        return f'{v:.1f}°' if v is not None else '—'
+
     def tick(self):
-        b = battery()
-        if b['cap'] is not None:
-            self.c_battery.set(f"{b['cap']}%", b['status'] or '')
+        s = self.col.snapshot()
+
+        cap = s['cap']
+        st = s['status'] or ''
+        st_cn = {'Charging': '充电中', 'Discharging': '电池供电',
+                 'Full': '已充满', 'Not charging': '未充电'}.get(st, st or '未知')
+        self.c_batt.set(f'{cap}%' if cap is not None else '—', st_cn,
+                        cap if cap is not None else None)
+
+        pb, pc = s['pw_batt'], s['pw_cp']
+        if pb is not None or pc is not None:
+            main = pb if pb is not None else (pc or 0.0)
+            self.c_power.set(f'{abs(main):.1f} W',
+                             s['proto'] or st_cn,
+                             pc, pb)
         else:
-            self.c_battery.set('—', '读不到电池')
+            self.c_power.set('—', '无功率节点', None, None)
 
-        w = power_watts()
-        if w is not None:
-            self.c_power.set(f'{w:.1f} W', 'USB 已接' if usb_online() else '电池供电')
+        self.c_tcpu.set(self._fmt_temp(s['tcpu']),
+                        '8 核最高' if s['tcpu'] is not None else '无温度节点',
+                        s['tcpu'])
+        self.c_tgpu.set(self._fmt_temp(s['tgpu']),
+                        'Adreno' if s['tgpu'] is not None else '无温度节点',
+                        s['tgpu'])
+
+        self.c_fcpu.set(f"{s['fcpu']:.2f} GHz" if s['fcpu'] else '—', '最高 cluster',
+                        s['fcpu'])
+        fg, fgmax = s['fgpu'], s['fgpu_max']
+        self.c_fgpu.set(f'{fg:.0f} MHz' if fg else '—',
+                        f'上限 {fgmax:.0f} MHz' if fgmax else '无 devfreq',
+                        fg)
+
+        self.c_ucpu.set(f"{s['ucpu']:.0f}%" if s['ucpu'] is not None else '—',
+                        '1 秒平均', s['ucpu'])
+        self.c_ugpu.set(f"{s['ugpu']:.0f}%" if s['ugpu'] is not None else '—',
+                        'devfreq load', s['ugpu'])
+
+        m = s['mem']
+        if m and m['pct'] is not None:
+            self.c_mem.set(f"{m['pct']:.0f}%",
+                           f"{human_bytes(m['used'])} / {human_bytes(m['total'])}",
+                           m['pct'])
         else:
-            self.c_power.set('—', '无功率节点')
+            self.c_mem.set('—', '读不到 meminfo', None)
 
-        t = cpu_temp_c()
-        self.c_temp.set(f'{t:.1f} °C' if t else '—',
-                        'thermal_zone' if t else '无温度节点')
-
-        freqs = cpu_freqs_mhz()
-        if freqs:
-            top = max(f for f, _ in freqs)
-            self.c_cpu.set(f'{top / 1000:.2f} GHz', f'{len(freqs)} 个 cluster')
+        net = s['net']
+        if net is not None:
+            rx, tx = net
+            self.c_net.set(f'{human_bytes(rx)}/s',
+                           f"{s['iface'] or '—'}  ↑ {human_bytes(tx)}/s",
+                           rx / 1024.0, tx / 1024.0)
         else:
-            self.c_cpu.set('—', '无 cpufreq')
+            self.c_net.set('离线', '无活动接口', None, None)
 
-        g = gpu_state()
-        if g['cur']:
-            self.c_gpu.set(f"{g['cur']:.0f} MHz", f"上限 {g['max']:.0f} MHz")
-        else:
-            self.c_gpu.set('—', '无 devfreq')
 
-        total, used = mem_state()
-        if total:
-            pct = (used / total * 100.0) if used is not None else 0
-            self.c_mem.set(f'{pct:.0f}%',
-                           f'{human_bytes(used)} / {human_bytes(total)}')
-        else:
-            self.c_mem.set('—', '读不到 meminfo')
+# ---------------------------------------------------------------- 系统切换页
+class SwitchPage(Adw.PreferencesPage):
+    def __init__(self, toast, confirm):
+        super().__init__()
+        self.set_title('系统切换')
+        self.set_icon_name('system-switch-symbolic')
+        self.toast = toast
+        self.confirm = confirm
+        self._n = 0
 
-        iface = net_state()
-        self.c_net.set(iface or '离线', 'operstate=up' if iface else '无活动接口')
+        g1 = Adw.PreferencesGroup(
+            title='当前启动槽',
+            description='切换只改 boot_a / dtbo_a 的内容，不动分区表')
+        self.add(g1)
+        self.state = Adw.ActionRow(title='boot_a')
+        self.state.set_subtitle('读取中…')
+        g1.add(self.state)
 
-        self.c_charge.set(f"{b['end']}%" if b['end'] is not None else '—',
-                          'charge_control_end')
+        g2 = Adw.PreferencesGroup(title='切换')
+        self.add(g2)
+
+        row_a = Adw.ActionRow(title='切换到 Android',
+                              subtitle='写入 Android 的 boot 与 dtbo，然后重启')
+        btn_a = Gtk.Button(label='重启进入')
+        btn_a.add_css_class('destructive-action')
+        btn_a.set_valign(Gtk.Align.CENTER)
+        btn_a.connect('clicked', self._to_android)
+        row_a.add_suffix(btn_a)
+        g2.add(row_a)
+
+        row_l = Adw.ActionRow(title='切回 Linux',
+                              subtitle='重新写入 Linux boot 并清空 dtbo_a，然后重启')
+        btn_l = Gtk.Button(label='重启进入')
+        btn_l.set_valign(Gtk.Align.CENTER)
+        btn_l.connect('clicked', self._to_linux)
+        row_l.add_suffix(btn_l)
+        g2.add(row_l)
+
+        g3 = Adw.PreferencesGroup(
+            title='Android 备份',
+            description='没有这两个备份就回不去 Android。文件会移到 /bootstore')
+        self.add(g3)
+        for kind, title in (('boot', 'boot 镜像'), ('dtbo', 'dtbo 镜像')):
+            row = Adw.ActionRow(title=title)
+            row.set_subtitle('未就绪')
+            btn = Gtk.Button(label='选择…')
+            btn.set_valign(Gtk.Align.CENTER)
+            btn.connect('clicked', lambda _b, k=kind, r=row: self._pick(k, r))
+            row.add_suffix(btn)
+            g3.add(row)
+            setattr(self, 'row_' + kind, row)
+
+        self.store = Adw.ActionRow(title='/bootstore')
+        self.store.set_subtitle('—')
+        g3.add(self.store)
+
+    # ---- 状态
+    def refresh(self):
+        try:
+            out = subprocess.run([BOOTCTL, 'status', '--short'],
+                                 capture_output=True, text=True, timeout=4)
+            txt = (out.stdout or '').strip() or (out.stderr or '').strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            txt = f'caihong-boot 不可用: {exc}'
+        self.state.set_subtitle(txt[:200] or '—')
+
+        parts = []
+        for kind in ('boot', 'dtbo'):
+            f = f'{BOOTSTORE}/{kind}_android.img'
+            row = getattr(self, 'row_' + kind)
+            if os.path.isfile(f) and os.path.getsize(f) > 0:
+                parts.append(f'{kind} 就绪')
+                row.set_subtitle(f'已备份 {human_bytes(os.path.getsize(f))}')
+            else:
+                parts.append(f'{kind} 缺')
+                row.set_subtitle('未就绪')
+        ok_store = os.path.isdir(BOOTSTORE)
+        self.store.set_subtitle(('  ·  '.join(parts)) + ('' if ok_store else '  （/bootstore 不存在）'))
+
+    # ---- 备份
+    def _pick(self, kind, row):
+        dialog = Gtk.FileDialog(title=f'选择 {kind} 镜像')
+
+        def chosen(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            path = gfile.get_path() if gfile else None
+            if not path:
+                return
+
+            def done(ok, text):
+                if ok:
+                    self.toast(f'{kind} 已就绪')
+                    row.set_subtitle('已备份')
+                    self.refresh()
+                else:
+                    self.toast(f'失败: {text.strip()[:140]}')
+
+            ctl_async(['stage', kind, path], done)
+
+        dialog.open(None, None, chosen)
+
+    # ---- 切换
+    def _to_android(self, _btn):
+        self.confirm(
+            '切换到 Android？',
+            '会把 /bootstore 里的 Android boot 与 dtbo 写回分区，然后立即重启。'
+            '写入过程中断电可能让设备进不了系统。',
+            '重启进入 Android',
+            lambda: ctl_async_root([BOOTCTL, 'to-android'],
+                                   lambda ok, t: self.toast(
+                                       '已下发切换，设备即将重启' if ok
+                                       else f'失败: {t.strip()[:160]}')))
+
+    def _to_linux(self, _btn):
+        self.confirm(
+            '切回 Linux？',
+            '会重新写入 Linux boot 并清空 dtbo_a，然后立即重启。',
+            '重启进入 Linux',
+            lambda: ctl_async_root([BOOTCTL, 'to-linux'],
+                                   lambda ok, t: self.toast(
+                                       '已下发切换，设备即将重启' if ok
+                                       else f'失败: {t.strip()[:160]}')))
+
+    def tick(self):
+        self._n += 1
+        if self._n % 5 == 1:
+            self.refresh()
 
 
 # ---------------------------------------------------------------- 性能页
@@ -303,6 +692,7 @@ class PerformancePage(Adw.PreferencesPage):
         self.set_icon_name('power-profile-performance-symbolic')
         self.toast = toast
         self._syncing = False
+        self._last_applied = None
 
         group = Adw.PreferencesGroup(
             title='电源模式',
@@ -313,6 +703,10 @@ class PerformancePage(Adw.PreferencesPage):
         self.combo.set_model(Gtk.StringList.new(PROFILES))
         self.combo.connect('notify::selected', self._on_selected)
         group.add(self.combo)
+
+        self.ppd = Adw.ActionRow(title='系统电源服务')
+        self.ppd.set_subtitle('—')
+        group.add(self.ppd)
 
         self.detail = Adw.ActionRow(title='实际频率')
         self.detail.set_subtitle('—')
@@ -331,6 +725,21 @@ class PerformancePage(Adw.PreferencesPage):
             self._syncing = True
             self.combo.set_selected(PROFILE_KEYS.index(cur))
             self._syncing = False
+        self._update_ppd(cur)
+
+    def _update_ppd(self, cur):
+        try:
+            out = subprocess.run(['powerprofilesctl', 'list'],
+                                 capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ''
+        have = [k for k in PROFILE_KEYS if k + ':' in out]
+        if 'performance' in have:
+            self.ppd.set_subtitle(f"当前 {cur or '—'} · 支持 {len(have)} 档")
+        else:
+            self.ppd.set_subtitle(
+                f"当前 {cur or '—'} · 内核无 platform_profile，系统只有两档；"
+                '选「性能」会直接改频率，不经过电源服务')
 
     def _on_selected(self, row, _param):
         if self._syncing:
@@ -344,20 +753,60 @@ class PerformancePage(Adw.PreferencesPage):
         def done(ok, text):
             if ok:
                 self.toast(f'{PROFILES[idx]} 已生效')
+                self._last_applied = key
+                self._apply_refresh(key)
                 self.refresh_detail()
+                self._update_ppd(key)
             else:
                 self.toast(f'切换失败: {text.strip()[:120]}')
 
         ctl_async(['profile', key], done)
 
+    def _apply_refresh(self, key):
+        """pkexec 下的 caihong-ctl 可能连不上会话 bus，刷新率由 GUI 补一刀。"""
+        try:
+            with open('/etc/caihong/profiles.json') as fh:
+                import json
+                hz = json.load(fh).get(key, {}).get('refresh')
+        except (OSError, ValueError):
+            hz = None
+        if not hz:
+            return
+        try:
+            proc = Gio.Subprocess.new(
+                [DISPMODE, str(hz)],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+        except GLib.Error:
+            return
+
+        def done(p, res):
+            ok = p.get_successful()
+            try:
+                _s, out, err = p.communicate_utf8_finish(res)
+            except GLib.Error:
+                out, err = '', ''
+            if ok:
+                self.toast(f'刷新率 {hz} Hz 已切换')
+            else:
+                msg = (err or out or '').strip().splitlines()
+                self.toast(f'刷新率没切成功：{msg[-1][:90] if msg else "未知原因"}')
+
+        proc.communicate_utf8_async(None, None, done)
+
     def refresh_detail(self):
-        g = gpu_state()
-        freqs = cpu_freqs_mhz()
+        fg = rdi(GPU + '/cur_freq')
+        fgmax = rdi(GPU + '/max_freq')
         parts = []
-        if g['cur']:
-            parts.append(f"GPU {g['cur']:.0f}/{g['max']:.0f} MHz")
-        if freqs:
-            parts.append('CPU ' + ' / '.join(f'{f:.2f}G' for f, _ in freqs))
+        if fg:
+            parts.append(f'GPU {(fg / 1e6):.0f}/{(fgmax or 0) / 1e6:.0f} MHz')
+        ghz = []
+        for pol in sorted(glob.glob(CPUFREQ + '/policy*')):
+            cur = rdi(pol + '/scaling_cur_freq')
+            mx = rdi(pol + '/cpuinfo_max_freq')
+            if cur:
+                ghz.append(f'{cur / 1e6:.2f}/{(mx or 0) / 1e6:.2f}G')
+        if ghz:
+            parts.append('CPU ' + ' · '.join(ghz))
         self.detail.set_subtitle('  ·  '.join(parts) if parts else '—')
 
     def tick(self):
@@ -373,6 +822,21 @@ class ChargingPage(Adw.PreferencesPage):
         self.toast = toast
         self._limit_timer = None
         self._syncing = False
+
+        g0 = Adw.PreferencesGroup(title='实时')
+        self.add(g0)
+        self.state = Adw.ActionRow(title='状态')
+        self.state.set_subtitle('—')
+        g0.add(self.state)
+        self.power = Adw.ActionRow(title='功率')
+        self.power.set_subtitle('—')
+        g0.add(self.power)
+        self.proto = Adw.ActionRow(title='充电协议')
+        self.proto.set_subtitle('—')
+        g0.add(self.proto)
+        self.temp = Adw.ActionRow(title='电池温度')
+        self.temp.set_subtitle('—')
+        g0.add(self.temp)
 
         g1 = Adw.PreferencesGroup(title='充电控制')
         self.add(g1)
@@ -435,14 +899,37 @@ class ChargingPage(Adw.PreferencesPage):
         self._limit_timer = GLib.timeout_add(500, fire)
 
     def tick(self):
-        b = battery()
+        cap = rdi(BAT + '/capacity')
+        st = rd(BAT + '/status')
+        st_cn = {'Charging': '充电中', 'Discharging': '电池供电',
+                 'Full': '已充满', 'Not charging': '未充电'}.get(st, st or '未知')
+        self.state.set_subtitle(f'{cap}% · {st_cn}' if cap is not None else st_cn)
+
+        vol = rdi(BAT + '/voltage_now')
+        cur = rdi(BAT + '/current_now')
+        cpv = rdi(CP + '/voltage_now')
+        cpc = rdi(CP + '/current_now')
+        bits = []
+        if vol and cur:
+            bits.append(f'电池 {vol * cur / 1e12:+.1f} W')
+        if cpv and cpc:
+            bits.append(f'适配器 {cpv * cpc / 1e12:.1f} W')
+        self.power.set_subtitle(' · '.join(bits) if bits else '—')
+
+        proto = Collector.protocol(rd(FASTCHG), rd(USB + '/usb_type'))
+        self.proto.set_subtitle(proto or '未识别')
+
+        t = rdi(BAT + '/temp')
+        self.temp.set_subtitle(f'{t / 10.0:.1f} °C' if t else '—')
+
+        end = rdi(BAT + '/charge_control_end_threshold')
         self._syncing = True
-        if b['end'] is not None:
-            self.limit.set_value(max(50, min(100, b['end'])))
+        if end is not None:
+            self.limit.set_value(max(50, min(100, end)))
         bev = rd(BAT + '/charge_behaviour')
         if '[' in bev and ']' in bev:
-            cur = bev[bev.find('[') + 1:bev.find(']')]
-            self.bypass.set_active(cur == 'inhibit-charge')
+            cur_bev = bev[bev.find('[') + 1:bev.find(']')]
+            self.bypass.set_active(cur_bev == 'inhibit-charge')
         self._syncing = False
 
 
@@ -476,6 +963,10 @@ class DisplayPage(Adw.PreferencesPage):
         self.refresh.connect('notify::selected', self._on_refresh)
         g2.add(self.refresh)
 
+        self.result = Adw.ActionRow(title='上次结果')
+        self.result.set_subtitle('—')
+        g2.add(self.result)
+
     def _on_bright(self, scale):
         if self._syncing:
             return
@@ -495,12 +986,31 @@ class DisplayPage(Adw.PreferencesPage):
             return
         idx = row.get_selected()
         hz = [60, 90, 120][idx] if 0 <= idx <= 2 else 120
+        self.result.set_subtitle(f'正在切到 {hz} Hz…')
         try:
-            subprocess.Popen([DISPMODE, str(hz)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.toast(f'已请求 {hz} Hz')
-        except OSError as exc:
+            proc = Gio.Subprocess.new(
+                [DISPMODE, str(hz)],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+        except GLib.Error as exc:
             self.toast(f'切换失败: {exc}')
+            return
+
+        def done(p, res):
+            ok = p.get_successful()
+            try:
+                _s, out, err = p.communicate_utf8_finish(res)
+            except GLib.Error:
+                out, err = '', ''
+            text = ((out or '') + (err or '')).strip()
+            first = text.splitlines()[0] if text else ''
+            if ok:
+                self.toast(f'{hz} Hz 已生效')
+                self.result.set_subtitle(first or f'{hz} Hz')
+            else:
+                self.toast('切换失败，见下方原因')
+                self.result.set_subtitle(first or '未知原因')
+
+        proc.communicate_utf8_async(None, None, done)
 
     def tick(self):
         mx = rdi(BL + '/max_brightness')
@@ -511,84 +1021,61 @@ class DisplayPage(Adw.PreferencesPage):
             self._syncing = False
 
 
-# ---------------------------------------------------------------- 镜像页
-class ImagePage(Adw.PreferencesPage):
-    def __init__(self, toast):
-        super().__init__()
-        self.set_title('镜像')
-        self.set_icon_name('drive-harddisk-symbolic')
-        self.toast = toast
-
-        g = Adw.PreferencesGroup(
-            title='Android 备份镜像',
-            description='没有这两个备份，切换安卓会用不了。文件会被移到 /bootstore')
-        self.add(g)
-
-        for kind, title in (('boot', 'boot 镜像'), ('dtbo', 'dtbo 镜像')):
-            row = Adw.ActionRow(title=title)
-            row.set_subtitle('未就绪')
-            btn = Gtk.Button(label='选择…')
-            btn.set_valign(Gtk.Align.CENTER)
-            btn.connect('clicked', lambda _b, k=kind, r=row: self._pick(k, r))
-            row.add_suffix(btn)
-            g.add(row)
-            setattr(self, 'row_' + kind, row)
-
-        self.status = Adw.ActionRow(title='备份状态')
-        self.status.set_subtitle('—')
-        g.add(self.status)
-
-    def _pick(self, kind, row):
-        dialog = Gtk.FileDialog(title=f'选择 {kind} 镜像')
-
-        def chosen(dlg, result):
-            try:
-                gfile = dlg.open_finish(result)
-            except GLib.Error:
-                return
-            path = gfile.get_path() if gfile else None
-            if not path:
-                return
-
-            def done(ok, text):
-                if ok:
-                    self.toast(f'{kind} 已就绪')
-                    row.set_subtitle('已备份')
-                    self.refresh()
-                else:
-                    self.toast(f'失败: {text.strip()[:140]}')
-
-            ctl_async(['stage', kind, path], done)
-
-        dialog.open(None, None, chosen)
-
-    def refresh(self):
-        parts = []
-        for kind in ('boot', 'dtbo'):
-            f = f'/bootstore/{kind}_android.img'
-            row = getattr(self, 'row_' + kind)
-            if os.path.isfile(f) and os.path.getsize(f) > 0:
-                parts.append(f'{kind} 就绪')
-                row.set_subtitle(f'已备份 {human_bytes(os.path.getsize(f))}')
-            else:
-                parts.append(f'{kind} 缺')
-                row.set_subtitle('未就绪')
-        tail = '' if os.path.isdir('/bootstore') else '  （/bootstore 不存在）'
-        self.status.set_subtitle('  ·  '.join(parts) + tail)
-
-    def tick(self):
-        self.refresh()
-
-
 # ---------------------------------------------------------------- 日志页
+LOG_SCOPES = [
+    ('全部', ''),
+    ('仅错误', '-p err'),
+    ('控制中心 / caihong', "| grep -Ei 'caihong|control-center|pkexec'"),
+    ('电源与充电', "| grep -Ei 'charge|batt|sc8547|power_supply|pmic|vooc'"),
+    ('网络与无线', "| grep -Ei 'ath12k|wlp1s0|NetworkManager|wpa_supplicant|cfg80211'"),
+    ('显示与图形', "| grep -Ei 'gnome-shell|mutter|drm|dsi|panel|adreno|kgsl'"),
+]
+LOG_LINES = [80, 200, 500, 1000]
+
+
 class LogsPage(Adw.PreferencesPage):
-    def __init__(self):
+    def __init__(self, toast):
         super().__init__()
         self.set_title('日志')
         self.set_icon_name('utilities-terminal-symbolic')
+        self.toast = toast
+        self._scope = 0
+        self._lines = 0
+        self._text = ''
 
-        g = Adw.PreferencesGroup(title='本次启动最近 80 行')
-        self.add(g)
+        g0 = Adw.PreferencesGroup(title='筛选')
+        self.add(g0)
+
+        self.scope_row = Adw.ComboRow(title='来源')
+        self.scope_row.set_model(
+            Gtk.StringList.new([s[0] for s in LOG_SCOPES]))
+        self.scope_row.connect('notify::selected', self._on_scope)
+        g0.add(self.scope_row)
+
+        self.line_row = Adw.ComboRow(title='行数')
+        self.line_row.set_model(
+            Gtk.StringList.new([str(n) for n in LOG_LINES]))
+        self.line_row.set_selected(1)
+        self._lines = 1
+        self.line_row.connect('notify::selected', self._on_lines)
+        g0.add(self.line_row)
+
+        act = Adw.ActionRow(title='操作')
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        box.set_valign(Gtk.Align.CENTER)
+        for label, cb, css in (('刷新', self.reload, 'suggested-action'),
+                               ('复制', self.copy, ''),
+                               ('导出…', self.export, '')):
+            b = Gtk.Button(label=label)
+            if css:
+                b.add_css_class(css)
+            b.connect('clicked', lambda _b, f=cb: f())
+            box.append(b)
+        act.add_suffix(box)
+        g0.add(act)
+
+        g1 = Adw.PreferencesGroup(title='本次启动')
+        self.add(g1)
 
         self.view = Gtk.TextView()
         self.view.set_editable(False)
@@ -597,55 +1084,148 @@ class LogsPage(Adw.PreferencesPage):
         self.buf = self.view.get_buffer()
 
         scroll = Gtk.ScrolledWindow()
-        scroll.set_min_content_height(430)
+        scroll.set_min_content_height(420)
         scroll.set_child(self.view)
 
         row = Adw.PreferencesRow()
         row.set_activatable(False)
-        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         wrap.set_margin_top(6)
         wrap.append(scroll)
-        btn = Gtk.Button(label='刷新')
-        btn.add_css_class('pill')
-        btn.set_halign(Gtk.Align.START)
-        btn.connect('clicked', lambda _b: self.reload())
-        wrap.append(btn)
         row.set_child(wrap)
-        g.add(row)
+        g1.add(row)
 
         self.reload()
 
+    def _on_scope(self, row, _p):
+        self._scope = row.get_selected()
+        self.reload()
+
+    def _on_lines(self, row, _p):
+        self._lines = row.get_selected()
+        self.reload()
+
+    def _command(self):
+        n = LOG_LINES[max(0, min(self._lines, len(LOG_LINES) - 1))]
+        scope = LOG_SCOPES[max(0, min(self._scope, len(LOG_SCOPES) - 1))][1]
+        return f'journalctl -b -n {n} --no-pager -o short {scope}'.strip()
+
     def reload(self):
+        cmd = self._command()
         try:
-            out = subprocess.run(
-                ['journalctl', '-b', '-n', '80', '--no-pager', '-o', 'short'],
-                capture_output=True, text=True, timeout=6).stdout
+            out = subprocess.run(['sh', '-c', cmd], capture_output=True,
+                                 text=True, timeout=15)
+            self._text = (out.stdout or '') + (out.stderr or '')
         except (OSError, subprocess.SubprocessError) as exc:
-            out = f'journalctl 失败: {exc}\n'
-        self.buf.set_text(out)
+            self._text = f'journalctl 失败: {exc}\n'
+        self.buf.set_text(self._text or '(空)')
+        end = self.buf.get_end_iter()
+        self.view.scroll_to_iter(end, 0.0, False, 0.0, 0.0)
+
+    def copy(self):
+        cb = GdkClipboardHelper.get()
+        if cb is None:
+            self.toast('剪贴板不可用')
+            return
+        try:
+            cb.set(self._text or '')
+            self.toast('已复制')
+        except GLib.Error:
+            self.toast('复制失败')
+
+    def export(self):
+        name = time.strftime('caihong-log-%Y%m%d-%H%M%S.txt')
+        path = os.path.join(os.path.expanduser('~'), name)
+        try:
+            with open(path, 'w') as fh:
+                fh.write(self._text or '')
+        except OSError as exc:
+            self.toast(f'写不进去: {exc}')
+            return
+        self.toast(f'已导出到 {path}')
 
     def tick(self):
         pass
+
+
+class GdkClipboardHelper:
+    @staticmethod
+    def get():
+        display = Gdk.Display.get_default()
+        return display.get_clipboard() if display else None
+
+
+# ---------------------------------------------------------------- 后端调用
+def ctl_async(args, callback=None):
+    """异步跑 pkexec caihong-ctl，回调 (ok, text)。"""
+    try:
+        proc = Gio.Subprocess.new(
+            ['pkexec', CTL] + list(args),
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+    except GLib.Error as exc:
+        if callback:
+            callback(False, str(exc))
+        return
+    _finish(proc, callback)
+
+
+def ctl_async_root(argv, callback=None):
+    """异步跑任意 root 命令（自动前置 pkexec）。"""
+    try:
+        proc = Gio.Subprocess.new(
+            ['pkexec'] + list(argv),
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+    except GLib.Error as exc:
+        if callback:
+            callback(False, str(exc))
+        return
+    _finish(proc, callback)
+
+
+def _finish(proc, callback):
+    def _done(p, res):
+        ok = p.get_successful()
+        try:
+            _s, out, err = p.communicate_utf8_finish(res)
+        except GLib.Error as exc:
+            out, err = '', str(exc)
+        if callback:
+            callback(ok, (out or '') + (err or ''))
+
+    proc.communicate_utf8_async(None, None, _done)
 
 
 # ---------------------------------------------------------------- 主窗口
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title='控制中心')
-        self.set_default_size(1080, 760)
+        self.set_default_size(1120, 780)
 
         self.toast_overlay = Adw.ToastOverlay()
 
         def toast(msg):
             self.toast_overlay.add_toast(Adw.Toast.new(msg))
 
+        def confirm(title, body, ok_label, on_ok):
+            dlg = Adw.AlertDialog(heading=title, body=body)
+            dlg.add_response('cancel', '取消')
+            dlg.add_response('ok', ok_label)
+            dlg.set_response_appearance('ok', Adw.ResponseAppearance.DESTRUCTIVE)
+
+            def _resp(_d, resp):
+                if resp == 'ok':
+                    on_ok()
+
+            dlg.connect('response', _resp)
+            dlg.present(self)
+
         self.pages = {
             'overview': OverviewPage(),
+            'switch': SwitchPage(toast, confirm),
             'performance': PerformancePage(toast),
             'charging': ChargingPage(toast),
             'display': DisplayPage(toast),
-            'image': ImagePage(toast),
-            'logs': LogsPage(),
+            'logs': LogsPage(toast),
         }
 
         self.stack = Adw.ViewStack()
@@ -662,7 +1242,7 @@ class MainWindow(Adw.ApplicationWindow):
         listbox.add_css_class('navigation-sidebar')
         listbox.connect('row-selected', self._on_row)
 
-        order = ['overview', 'performance', 'charging', 'display', 'image', 'logs']
+        order = ['overview', 'switch', 'performance', 'charging', 'display', 'logs']
         self._rows = []
         for key in order:
             page = self.pages[key]
@@ -690,19 +1270,25 @@ class MainWindow(Adw.ApplicationWindow):
         split.set_sidebar(sidebar_page)
         split.set_content(content_page)
         split.set_min_sidebar_width(200)
-        split.set_max_sidebar_width(260)
+        split.set_max_sidebar_width(270)
 
         self.toast_overlay.set_child(split)
         self.set_content(self.toast_overlay)
 
         listbox.select_row(self._rows[0])
-        self._tick_id = GLib.timeout_add(2000, self._tick)
+        self._tick_id = GLib.timeout_add(TICK_MS, self._tick)
         self.connect('close-request', self._on_close)
 
     def _on_row(self, _lb, row):
         if row is None:
             return
         self.stack.set_visible_child_name(row.key)
+        page = self.pages.get(row.key)
+        if page is not None:
+            try:
+                page.tick()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _tick(self):
         name = self.stack.get_visible_child_name()
