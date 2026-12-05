@@ -1,6 +1,19 @@
 #!/bin/sh
 set -e
 case "$1" in
-configure) ldconfig || true ;;
+configure)
+    ldconfig || true
+
+    # caihong-ssc.service 的单元文件在 caihong-platform 包里，但 hexagonrpcd、
+    # libssc 与 /var/lib/caihong-ssc 下的传感器注册表都在本包。platform 先装时
+    # 服务会因为缺二进制反复 Restart，所以真正安装完的第一时间在这里拉一次。
+    # /dev/fastrpc-adsp 不存在时单元里的 ConditionPathExists 会直接跳过，不会报错。
+    if command -v systemctl >/dev/null 2>&1 && [ -z "${DPKG_ROOT:-}" ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl enable caihong-ssc.service >/dev/null 2>&1 || true
+        systemctl try-restart caihong-ssc.service >/dev/null 2>&1 || true
+        systemctl try-restart iio-sensor-proxy.service >/dev/null 2>&1 || true
+    fi
+    ;;
 esac
 exit 0
