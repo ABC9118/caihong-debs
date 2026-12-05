@@ -1,0 +1,102 @@
+#!/bin/sh
+# caihong-perf —— 三档功耗策略，绕开 power-profiles-daemon
+#
+# 为什么要绕：这台机器的内核没有 platform_profile
+# （/sys/firmware/acpi/platform_profile 不存在），PPD 只能挂 placeholder 驱动，
+# 永远给不出 performance 档。与其等内核补接口，不如直接写硬件：
+# CPU 的 scaling_max_freq + GPU 的 max_freq + 刷新率，三件套就是完整档位语义。
+#
+# 注意：本内核没有 powersave governor（只有 ondemand/userspace/performance/schedutil），
+# 所以省电档不能换 governor，只能压 scaling_max_freq。
+#
+# 用法：caihong-perf {saver|balanced|performance} [--print]
+# 需要 root（写 sysfs）。
+set -eu
+
+MODE="${1:-balanced}"
+PRINT_ONLY=0
+[ "${2:-}" = "--print" ] && PRINT_ONLY=1
+
+GPU=/sys/class/devfreq/3d00000.gpu
+CPUFREQ=/sys/devices/system/cpu/cpufreq
+DISPMODE=/usr/local/bin/caihong-display-mode
+
+# 每档：CPU 上限百分比 / GPU 目标频率(Hz) / 刷新率
+case "$MODE" in
+    power-saver|saver)
+        PCT=30  GPU_TARGET=500000000   HZ=90  LABEL="省电" ;;
+    balanced)
+        PCT=60  GPU_TARGET=680000000   HZ=120 LABEL="均衡" ;;
+    performance|perf)
+        PCT=100 GPU_TARGET=834000000   HZ=120 LABEL="性能" ;;
+    *)
+        echo "用法: caihong-perf {saver|balanced|performance} [--print]" >&2
+        exit 2 ;;
+esac
+
+# 在给定频率表里选「不超过 target 的最大档」，因为 scaling_max_freq
+# 必须是 scaling_available_frequencies 里存在的值，随便写会被内核拒绝。
+pick_max() {
+    _avail="$1"; _target="$2"; _best=0
+    for _f in $_avail; do
+        [ "$_f" -le "$_target" ] || continue
+        [ "$_f" -gt "$_best" ] && _best=$_f
+    done
+    echo "$_best"
+}
+
+write() {
+    _path="$1"; _val="$2"
+    if [ "$PRINT_ONLY" = "1" ]; then
+        echo "would write $_val -> $_path"
+        return 0
+    fi
+    if [ -w "$_path" ]; then
+        echo "$_val" > "$_path" 2>/dev/null || echo "  写入失败: $_path" >&2
+    else
+        echo "  不存在或不可写: $_path" >&2
+    fi
+}
+
+[ "$PRINT_ONLY" = "1" ] || echo "切换到 $LABEL（CPU ${PCT}% / GPU ${GPU_TARGET} Hz / ${HZ} Hz）"
+
+# ---- CPU ----
+for p in "$CPUFREQ"/policy[0-9]*; do
+    [ -d "$p" ] || continue
+    max_f=$(cat "$p/cpuinfo_max_freq" 2>/dev/null || echo 0)
+    [ "$max_f" -gt 0 ] || continue
+    target=$(( max_f * PCT / 100 ))
+    avail=$(cat "$p/scaling_available_frequencies" 2>/dev/null || echo "")
+    if [ -n "$avail" ]; then
+        chosen=$(pick_max "$avail" "$target")
+    else
+        chosen="$target"
+    fi
+    [ "$chosen" -gt 0 ] || chosen="$max_f"
+    write "$p/scaling_max_freq" "$chosen"
+    # 性能档把 governor 拉到 performance，其余保持 schedutil 让调度器自己选
+    if [ "$PCT" -eq 100 ]; then
+        write "$p/scaling_governor" "performance"
+    else
+        write "$p/scaling_governor" "schedutil"
+    fi
+done
+
+# ---- GPU ----
+if [ -d "$GPU" ]; then
+    avail=$(cat "$GPU/available_frequencies" 2>/dev/null || echo "")
+    if [ -n "$avail" ]; then
+        gpu_max=$(pick_max "$avail" "$GPU_TARGET")
+        [ "$gpu_max" -gt 0 ] || gpu_max="$GPU_TARGET"
+    else
+        gpu_max="$GPU_TARGET"
+    fi
+    write "$GPU/max_freq" "$gpu_max"
+fi
+
+# ---- 刷新率 ----
+if [ -x "$DISPMODE" ] && [ "$PRINT_ONLY" = "0" ]; then
+    "$DISPMODE" "$HZ" >/dev/null 2>&1 || echo "  刷新率切换失败: $HZ Hz" >&2
+fi
+
+[ "$PRINT_ONLY" = "1" ] || echo "完成"
