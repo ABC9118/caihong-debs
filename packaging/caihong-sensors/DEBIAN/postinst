@@ -11,8 +11,21 @@ configure)
     if command -v systemctl >/dev/null 2>&1 && [ -z "${DPKG_ROOT:-}" ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
         systemctl enable caihong-ssc.service >/dev/null 2>&1 || true
-        systemctl try-restart caihong-ssc.service >/dev/null 2>&1 || true
-        systemctl try-restart iio-sensor-proxy.service >/dev/null 2>&1 || true
+        systemctl restart caihong-ssc.service >/dev/null 2>&1 || true
+
+        # iio-sensor-proxy 是 monitor-sensor 和 GNOME 自动旋转的唯一入口。
+        # 之前用 try-restart：服务根本没在跑时它什么都不做，于是永远起不来，
+        # 桌面侧只会看到 “Waiting for iio-sensor-proxy to appear”。
+        # 改成 enable + restart，让 caihong-ssc 的 drop-in（ExecStart 指向
+        # /usr/local/libexec/caihong-ssc/iio-sensor-proxy）真正生效。
+        if systemctl list-unit-files iio-sensor-proxy.service >/dev/null 2>&1; then
+            systemctl enable iio-sensor-proxy.service >/dev/null 2>&1 || true
+            systemctl restart iio-sensor-proxy.service >/dev/null 2>&1 || true
+            systemctl is-active iio-sensor-proxy.service >/dev/null 2>&1 || \
+                echo "caihong-sensors: iio-sensor-proxy 没起来，请手动 systemctl status 排查" >&2
+        else
+            echo "caihong-sensors: 系统里没有 iio-sensor-proxy.service，自动旋转无法工作" >&2
+        fi
     fi
     ;;
 esac
