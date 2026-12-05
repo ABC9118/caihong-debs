@@ -84,8 +84,6 @@ jobs:
         run: |
           set -e
           mkdir -p dl dist
-          # 资产名在两条产线之间不一致：老镜像叫 caihong-ubuntu26-rootfs…，
-          # GNOME 产线叫 caihong-ubuntu26-gnome-rootfs…。所以不写死名字，列出来再挑。
           gh release view "$TAG" --repo "$IMAGE_REPO" --json assets \
             --jq '.assets[].name' > /tmp/assets.txt
           echo "== release $TAG 资产 =="; cat /tmp/assets.txt
@@ -107,8 +105,6 @@ jobs:
           simg2img rootfs.sparse.img rootfs.raw
           rm -f rootfs.sparse.img
           du -h rootfs.raw
-          # boot 镜像：GNOME 产线的 release 里没有，由 kernel-release.yml 后挂到同一 tag。
-          # 这里没有就不参与本次 deb 发布，不阻塞出包。
           if grep -qx 'caihong-boot-linux.img' /tmp/assets.txt; then
             gh release download "$TAG" --repo "$IMAGE_REPO" \
               --pattern 'caihong-boot-linux.img' --dir dist
@@ -126,7 +122,6 @@ jobs:
           echo "镜像里 caihong-* 的 dpkg 记录数："
           ls /mnt/root/var/lib/dpkg/info/ | grep -c '^caihong-' || true
           sudo du -sh /mnt/root
-          # 镜像里的真实路径清单，一次算好：.list 里可能存在已被后装包覆盖/清理掉的路径。
           ( cd /mnt/root && sudo find . -mindepth 1 -printf '%P\n' ) | LC_ALL=C sort > /tmp/root-exists.txt
           wc -l /tmp/root-exists.txt
 
@@ -139,7 +134,7 @@ jobs:
             [ -f "$d/DEBIAN/control" ] || continue
             mkdir -p "staging/$pkg"
             sudo cp -a "$d/DEBIAN" "staging/$pkg/"
-            [ -d "$d/tree" ] && sudo cp -a "$d/tree/." "staging/$pkg/"
+            [ -d "$d/tree" ] && sudo rsync -a "$d/tree/" "staging/$pkg/"
           done
           df -h / | tail -1
           for d in packaging/*/; do
@@ -168,12 +163,14 @@ jobs:
               echo "::error::$pkg 从镜像抽文件失败（rsync rc=$rc）"
               exit 1
             fi
-            echo "$pkg <- $n 个路径, staging $(du -sh "staging/$pkg" | cut -f1)"
+            echo "$pkg <- $n 个路径, staging $(sudo du -sh "staging/$pkg" | cut -f1)"
           done
           for d in packaging/*/; do
             pkg=$(basename "$d")
             [ -f "$d/DEBIAN/control" ] || continue
-            [ -d "$d/tree" ] && sudo cp -a "$d/tree/." "staging/$pkg/"
+            # 用 rsync 而不是 cp：镜像里 etc/default/locale 这类悬空符号链接会原样进 staging，
+            # cp -a 会尝试“穿过”它写文件，直接报 not writing through dangling symlink 并退出。
+            [ -d "$d/tree" ] && sudo rsync -a "$d/tree/" "staging/$pkg/"
           done
           # 跨包文件去重：packaging/<pkg>/tree 是新打包的唯一事实来源；从旧镜像 .list
           # 抓来的文件若与某包 tree 显式携带的普通文件路径重复（典型：
@@ -185,8 +182,6 @@ jobs:
           pkgs = sorted(p for p in os.listdir(staging) if os.path.isdir(os.path.join(staging, p)))
           def payload_rel(root, f, base):
               rel = os.path.relpath(os.path.join(root, f), base)
-              # DEBIAN/ 是每个包各自的控制元数据（control/postinst…），不是安装到根文件系统的载荷，
-              # 不能按相对路径跨包判重；只统计 etc/ usr/ var/ lib/ 等真实载荷。
               return None if rel == "DEBIAN" or rel.startswith("DEBIAN/") else rel
           tree_owner = {}
           for p in pkgs:
@@ -240,8 +235,6 @@ jobs:
                   print("::error::去重后仍重复:", r, ps)
               raise SystemExit(1)
           PY
-          # caihong-slotctl 现由 caihong-boot 包自带静态二进制；platform 从旧镜像 .list 抓到的
-          # /usr/local/bin/caihong-slotctl 必须剔除，否则与 caihong-boot 同路径 dpkg 覆盖冲突。
           sudo rm -f staging/caihong-platform/usr/local/bin/caihong-slotctl
           sudo mkdir -p staging/caihong-kernel/usr/share/caihong
           KREL=$(cat packaging/caihong-kernel/VERSION)
@@ -280,11 +273,6 @@ jobs:
           echo "== 头文件搜索路径 =="
           echo | aarch64-linux-gnu-gcc -E -Wp,-v - 2>&1 | sed -n '/#include <...> search starts here/,/End of search list/p'
           rm -rf /tmp/slotctl-src /tmp/android-shim
-          # 源码仍在 image 仓 android_switcher 下（Android JNI 与 Linux CLI 共用）。
-          # bootctrl_impl.c 是 bootctl 结构体的唯一实现（caihong_slotctl.c 只调用它），
-          # 必须编进来；它唯一的 Android 依赖是 <sys/system_properties.h> 的
-          # __system_property_get（读 ro.boot.slot_suffix），Linux 侧用空实现 shim 掉，
-          # 槽位判断走 GPT，不依赖该属性。
           mkdir -p /tmp/android-shim/sys
           cat > /tmp/android-shim/sys/system_properties.h <<'EOF'
           #ifndef _SYS_SYSTEM_PROPERTIES_H
@@ -377,8 +365,6 @@ jobs:
           tot=$(du -cb dist/*.deb | tail -1 | cut -f1)
           echo "deb 合计 $((tot / 1048576)) MiB（不含 boot 镜像）"
           [ "$tot" -gt 150000000 ] || { echo "::error::deb 合计不足 150 MiB，明显没抓到镜像内容"; fail=1; }
-          # tree/ 非空就必须真的有文件：caihong-gnome 这种镜像里没装过的包只能靠 tree 出包，
-          # 装配线一旦漏拷就会静默产出空壳。这条断言不依赖镜像里有 .list。
           for d in packaging/*/; do
             pkg=$(basename "$d")
             [ -f "$d/DEBIAN/control" ] || continue
