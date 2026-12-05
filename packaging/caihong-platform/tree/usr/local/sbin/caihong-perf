@@ -98,8 +98,20 @@ if [ -d "$GPU" ]; then
 fi
 
 # ---- 刷新率 ----
+# 切刷新率要走 mutter 的 D-Bus，而会话 bus 只认 uid 1000。
+# 本脚本是 root 跑（pkexec / systemd），直接调会被拒（"连接已关闭"），
+# 所以先用 runuser 掉到登录用户，再把 bus 变量补上。
 if [ -x "$DISPMODE" ] && [ "$PRINT_ONLY" = "0" ]; then
-    "$DISPMODE" "$HZ" >/dev/null 2>&1 || echo "  刷新率切换失败: $HZ Hz" >&2
+    if [ "$(id -u)" = "0" ]; then
+        runuser -u "$(id -un 1000)" -- env \
+            XDG_RUNTIME_DIR=/run/user/1000 \
+            DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+            "$DISPMODE" "$HZ" >/dev/null 2>&1 \
+            || echo "  刷新率切换失败: $HZ Hz" >&2
+    else
+        "$DISPMODE" "$HZ" >/dev/null 2>&1 \
+            || echo "  刷新率切换失败: $HZ Hz" >&2
+    fi
 fi
 
 if [ "$PRINT_ONLY" = "0" ]; then
