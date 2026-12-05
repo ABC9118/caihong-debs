@@ -1,0 +1,57 @@
+#!/bin/bash
+# caihong-charge-limit —— 软件充电上限（到点停充）
+#
+# 为什么不用 charge_control_end_threshold：
+#   qcom_battmgr 会把阈值 clamp 到 55-100，再经 PMIC-GLINK 发
+#   BATTMGR_CHG_CTRL_LIMIT_EN(0x48) 给 ADSP；这块板的固件只接受 100（=取消上限），
+#   写 80/90 一律返回 EIO。于是 80/90 两档改走「到点停充」：
+#     电量 >= 上限      → charge_behaviour=inhibit-charge（不给电池充，继续供电）
+#     电量 <= 上限 - 3  → charge_behaviour=auto（恢复充电）
+#
+# 触发方式：
+#   caihong-charge-limit.timer 每 60 秒跑一次（OnBootSec=120s 起）
+#   caihong-ctl limit <80|90> 落盘配置后立刻手动跑一次
+#   没有 /etc/caihong/charge-limit 时直接退出，不干扰用户手动的旁路开关。
+
+set -u
+
+B=/sys/class/power_supply/qcom-battmgr-bat
+LIM=/etc/caihong/charge-limit
+
+log() { echo "$(date -Is) $*"; }
+
+lim=$(tr -d ' \r\n' < "$LIM" 2>/dev/null)
+case "${lim:-x}" in
+    ''|*[!0-9]*) exit 0 ;;   # 没有配置 → 什么都不做
+esac
+[ "$lim" -ge 100 ] && exit 0
+
+cap=$(tr -d ' \r\n' < "$B/capacity" 2>/dev/null)
+case "${cap:-x}" in
+    ''|*[!0-9]*) exit 0 ;;
+esac
+
+cur=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$B/charge_behaviour" 2>/dev/null)
+resume=$(( lim - 3 ))
+[ "$resume" -lt 50 ] && resume=50
+
+if [ "$cap" -ge "$lim" ]; then
+    if [ "$cur" != inhibit-charge ]; then
+        if echo inhibit-charge > "$B/charge_behaviour" 2>/dev/null; then
+            log "电量 ${cap}% 达到上限 ${lim}%，停止充电"
+        else
+            log "电量 ${cap}%，写入 inhibit-charge 失败"
+            exit 1
+        fi
+    fi
+elif [ "$cap" -le "$resume" ]; then
+    if [ "$cur" = inhibit-charge ]; then
+        if echo auto > "$B/charge_behaviour" 2>/dev/null; then
+            log "电量 ${cap}% 回落到 ${resume}% 以下，恢复充电"
+        else
+            log "电量 ${cap}%，写入 auto 失败"
+            exit 1
+        fi
+    fi
+fi
+exit 0

@@ -1,0 +1,8 @@
+[Unit]
+Description=caihong 软件充电上限（到点停充）
+Documentation=file:///usr/local/sbin/caihong-charge-limit
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/caihong-charge-limit
