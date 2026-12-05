@@ -1,12 +1,13 @@
 Package: caihong-gnome
-Version: 0.2.1
+Version: 0.2.2
 Architecture: all
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: gnome
 Priority: optional
 Depends: caihong-platform, gnome-shell, gnome-session, gdm3, nautilus,
- python3-gi, python3-cairo, gir1.2-gtk-4.0, gir1.2-adw-1
+ python3-gi, python3-cairo, python3-gi-cairo,
+ gir1.2-gtk-4.0, gir1.2-adw-1
 Recommends: caihong-desktop-gnome
 Conflicts: caihong-kde
 Description: GNOME defaults for caihong
@@ -16,9 +17,14 @@ Description: GNOME defaults for caihong
  logind/the PMIC instead of stealing short presses.
  .
  Also ships caihong-control-center-adw (GTK4 + libadwaita), which is why
- python3-gi / python3-cairo / gir1.2-gtk-4.0 / gir1.2-adw-1 are hard
- dependencies. python3-cairo is required for the Gtk.DrawingArea draw
- callback that renders the live sparklines on the overview page.
+ python3-gi / python3-cairo / python3-gi-cairo / gir1.2-gtk-4.0 /
+ gir1.2-adw-1 are hard dependencies.
+ .
+ python3-cairo 和 python3-gi-cairo 缺一不可：前者是 pycairo 本体，后者才是
+ GObject 与 cairo.Context 之间的 foreign struct 转换器。只装 python3-cairo
+ 时 Gtk.DrawingArea 的 draw callback 会抛
+ "Couldn't find foreign struct converter for 'cairo.Context'"，
+ 表现就是概览页十张卡片一张折线都画不出来。
  .
  gnome-terminal is deliberately NOT a dependency: Ubuntu 26.04 ships
  gnome-console (kgx) as the default terminal, and pulling gnome-terminal
