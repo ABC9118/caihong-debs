@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""caihong-display-mode —— 即时切换内置屏刷新率（GNOME 50 / mutter Wayland）。
+
+用法：
+    caihong-display-mode <hz>    同分辨率下切到最接近 hz 的档
+    caihong-display-mode list    列出各 connector 的档位，当前档带 *
+    caihong-display-mode keep    什么都不做（给上层脚本当空操作）
+
+为什么走 D-Bus：Wayland 会话没有 xrandr；改 monitors.xml 要注销重登才生效。
+org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig 即时生效，且实测这台机器
+切 30Hz/120Hz 都不黑屏（panel 侧 mode_switch_is_seamless 生效）。
+
+GNOME 50 的两个签名，和 46 不一样，别照抄旧代码：
+  GetCurrentState      -> (u, a((ssss)a(siiddada{sv})a{sv}), a(iiduba(ssss)a{sv}), a{sv})
+  ApplyMonitorsConfig  <- (u serial, u method, a(iiduba(ssa{sv})) logical, a{sv} props)
+
+坑：ApplyMonitorsConfig 的 monitor spec 是 (connector, mode_id, props) 三元组；
+GetCurrentState 里是 (connector, vendor, product, serial) 四元组，不含 mode_id。
+当前 mode_id 只能从 monitors[].modes[] 里带 is-current 的那条取。
+"""
+import os
+import sys
+
+# root / pkexec 会清掉会话 bus 变量，按 PKEXEC_UID 或 uid 1000 补回来。
+if not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+    for _uid in filter(None, (os.environ.get('PKEXEC_UID'), '1000')):
+        _bus = '/run/user/%s/bus' % _uid
+        if os.path.exists(_bus):
+            os.environ['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + _bus
+            os.environ.setdefault('XDG_RUNTIME_DIR', '/run/user/%s' % _uid)
+            break
+
+import gi  # noqa: E402
+
+gi.require_version('Gio', '2.0')
+gi.require_version('GLib', '2.0')
+from gi.repository import Gio, GLib  # noqa: E402
+
+DEST = 'org.gnome.Mutter.DisplayConfig'
+PATH = '/org/gnome/Mutter/DisplayConfig'
+IFACE = 'org.gnome.Mutter.DisplayConfig'
+METHOD_TEMPORARY = 1
+
+
+def err(msg):
+    print(msg, file=sys.stderr)
+    return 1
+
+
+def main(argv):
+    arg = argv[1] if len(argv) > 1 else '120'
+
+    try:
+        proxy = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
+            DEST, PATH, IFACE, None)
+        serial, monitors, logical, _props = proxy.call_sync(
+            'GetCurrentState', None,
+            Gio.DBusCallFlags.NONE, 5000, None).unpack()
+    except GLib.Error as e:
+        return err('拿不到 mutter DisplayConfig: %s' % e.message)
+
+    if not logical:
+        return err('没有逻辑显示器')
+
+    info = {}
+    for mon in monitors:
+        conn = mon[0][0]
+        entry = info.setdefault(conn, {'cur': None, 'modes': []})
+        for m in mon[1]:
+            mid, w, h, hz = m[0], int(m[1]), int(m[2]), float(m[3])
+            entry['modes'].append((mid, w, h, hz))
+            if 'is-current' in (m[6] or {}):
+                entry['cur'] = mid
+
+    if arg in ('list', 'ls'):
+        for conn in sorted(info):
+            modes = sorted(info[conn]['modes'], key=lambda t: t[3])
+            cur = info[conn]['cur']
+            print('%s: %s' % (conn, ', '.join(
+                '%.2f%s' % (hz, '*' if mid == cur else '')
+                for mid, _w, _h, hz in modes)))
+        return 0
+
+    if arg in ('keep', 'off', 'none'):
+        return 0
+
+    try:
+        want = float(arg)
+    except ValueError:
+        return err('刷新率不是数字: %s' % arg)
+
+    new_logical = []
+    changed = 0
+    picked = {}
+    for lm in logical:
+        x, y, scale, transform, primary, specs, _lprops = lm
+        new_specs = []
+        for spec in specs:
+            conn = spec[0]
+            modes = info.get(conn, {}).get('modes') or []
+            cur_id = info.get(conn, {}).get('cur')
+            cur = next((m for m in modes if m[0] == cur_id), None)
+            if cur is None:
+                # 认不出来就原样带回去，别把这个逻辑显示器弄丢
+                new_specs.append((conn, spec[1], {}))
+                continue
+            _mid, w, h, _hz = cur
+            cands = [m for m in modes if m[1] == w and m[2] == h] or modes
+            best = min(cands, key=lambda m: abs(m[3] - want))
+            if best[0] != cur_id:
+                changed += 1
+            picked[conn] = best[3]
+            new_specs.append((conn, best[0], {}))
+        new_logical.append((int(x), int(y), float(scale), int(transform),
+                            bool(primary), new_specs, {}))
+
+    for conn in sorted(picked):
+        print('%s: %.2f Hz' % (conn, picked[conn]))
+
+    if not changed:
+        print('已是目标档位')
+        return 0
+
+    args = GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
+                        (int(serial), METHOD_TEMPORARY, new_logical, {}))
+    try:
+        proxy.call_sync('ApplyMonitorsConfig', args,
+                        Gio.DBusCallFlags.NONE, 8000, None)
+    except GLib.Error as e:
+        return err('ApplyMonitorsConfig 失败: %s' % e.message)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
