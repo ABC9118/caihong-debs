@@ -36,6 +36,7 @@ APP_ID = 'io.github.abc9118.CaihongControlAdw'
 CTL = '/usr/local/bin/caihong-ctl'
 DISPMODE = '/usr/local/bin/caihong-display-mode'
 BOOTCTL = '/usr/bin/caihong-boot'
+PERF = '/usr/local/sbin/caihong-perf'
 
 BAT = '/sys/class/power_supply/qcom-battmgr-bat'
 USB = '/sys/class/power_supply/qcom-battmgr-usb'
@@ -100,7 +101,7 @@ class Collector:
     def __init__(self):
         self.hw = {}
         self.prev_cpu = None
-        self.gpu_hist = []          # GPU 频率滑窗，见 gpu_usage()
+        self.gpu_busy_prev = None   # gpubusy 累计值的上次采样
         self.prev_net = None
         self.prev_net_t = None
         self._hw_index()
@@ -187,48 +188,44 @@ class Collector:
         return (mx / 1e6) if mx else None
 
     def gpu_usage(self):
-        # 这套内核的 Adreno 走 msm DRM，不是下游 kgsl：
-        # devfreq 下没有 load 节点，kgsl-3d0 目录也不存在。
-        # 依次试：kgsl 百分比 -> kgsl busy/total -> drm 百分比 -> devfreq load。
-        v = rdi('/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage')
-        if v is not None:
-            return float(v)
-        raw = rd('/sys/class/kgsl/kgsl-3d0/gpubusy')
-        if raw:
-            parts = raw.split()
-            if len(parts) == 2:
-                try:
-                    busy, total = int(parts[0]), int(parts[1])
-                    if total > 0:
-                        return max(0.0, min(100.0, busy * 100.0 / total))
-                except ValueError:
-                    pass
-        for base in ('/sys/class/drm/card0/device', '/sys/class/drm/card0'):
+        # 只认内核暴露的真实 busy 节点，不做任何频率代理推算。
+        #
+        # 接口约定（等内核补）：
+        #   <base>/gpu_busy_percentage  只读，0..100 整数 + 换行
+        #   <base>/gpubusy              只读，"<busy> <total>"，微秒累计
+        # base 依次试 /sys/class/kgsl/kgsl-3d0 与 devfreq 下的 gpu。
+        # 节点不存在或读失败一律返回 None，界面显示 —，绝不编数。
+        for base in ('/sys/class/kgsl/kgsl-3d0', GPU):
             v = rdi(base + '/gpu_busy_percentage')
             if v is not None:
-                return float(v)
-        for key in ('gpu_load', 'load', 'busy_percent', 'utilisation'):
-            v = rdi(GPU + '/' + key)
-            if v is not None:
-                return float(v)
-        # 这套内核对 Adreno 只暴露 devfreq，没有任何 busy 节点
-        # （kgsl-3d0 不存在，drm 下没有 gpu_busy_percentage，devfreq 无 gpu_load）。
-        # 退而求其次：用“实际工作频率 / 最高频率”做负载代理。
-        # governor（msm-adreno-tz）按负载选频，平均频率能反映负载趋势，
-        # 但它不等于真实 busy 百分比，界面上会明确标注“按频率加权”。
-        cur = rdi(GPU + '/cur_freq')
-        mx = rdi(GPU + '/max_freq')
-        if not cur or not mx:
-            return None
-        self.gpu_hist.append(cur)
-        if len(self.gpu_hist) > 30:
-            self.gpu_hist.pop(0)
-        avg = sum(self.gpu_hist) / len(self.gpu_hist)
-        return max(0.0, min(100.0, avg * 100.0 / mx))
+                return max(0.0, min(100.0, float(v)))
+            raw = rd(base + '/gpubusy')
+            if not raw:
+                continue
+            parts = raw.split()
+            if len(parts) != 2:
+                continue
+            try:
+                busy, total = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+            prev = self.gpu_busy_prev
+            self.gpu_busy_prev = (busy, total)
+            if not prev or total <= 0:
+                continue
+            db = busy - prev[0]
+            dt = total - prev[1]
+            if dt <= 0:
+                continue
+            return max(0.0, min(100.0, db * 100.0 / dt))
+        return None
 
     def gpu_usage_known(self):
-        # 无论有没有 busy 节点，gpu_usage() 都有频率加权兜底，所以恒为 True。
-        return True
+        for base in ('/sys/class/kgsl/kgsl-3d0', GPU):
+            if os.path.exists(base + '/gpu_busy_percentage') or \
+               os.path.exists(base + '/gpubusy'):
+                return True
+        return False
 
     def memory(self):
         info = {}
@@ -536,7 +533,7 @@ class OverviewPage(Gtk.Box):
         self.c_fcpu = ChartCard('CPU 频率', [C_BLUE], zero_base=True)
         self.c_fgpu = ChartCard('GPU 频率', [C_PURPLE], zero_base=True)
         self.c_ucpu = ChartCard('CPU 使用率', [C_BLUE], fixed=(0, 100))
-        self.c_ugpu = ChartCard('GPU 负载', [C_PURPLE], fixed=(0, 100))
+        self.c_ugpu = ChartCard('GPU 使用率', [C_PURPLE], fixed=(0, 100))
         self.c_mem = ChartCard('内存', [C_TEAL], fixed=(0, 100))
         self.c_net = ChartCard('网络', [C_TEAL, C_GRAY], zero_base=True, fill=False)
 
@@ -636,9 +633,11 @@ class OverviewPage(Gtk.Box):
                         ucpu)
         ugpu = s['ugpu']
         if ugpu is not None:
-            why = '按频率加权（无 busy 节点）'
+            why = '内核 busy 节点'
+        elif s.get('gpu_src'):
+            why = '节点存在但读失败'
         else:
-            why = 'GPU 频率节点读不到'
+            why = '等内核补 busy 接口'
         self.c_ugpu.set(f'{ugpu:.0f}%' if ugpu is not None else '—', why, ugpu)
 
         m = s['mem']
@@ -822,13 +821,16 @@ class PerformancePage(Adw.PreferencesPage):
         self._load_current()
 
     def _load_current(self):
+        # 档位不再来自 power-profiles-daemon，而是 caihong-perf 写的状态文件。
+        cur = ''
         try:
-            cur = subprocess.run(['powerprofilesctl', 'get'],
-                                 capture_output=True, text=True,
-                                 timeout=3).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
+            with open('/run/caihong-perf.current') as fh:
+                cur = fh.read().strip()
+        except OSError:
             cur = ''
-        if cur in PROFILE_KEYS:
+        if cur not in PROFILE_KEYS:
+            cur = ''
+        if cur:
             self._syncing = True
             self.combo.set_selected(PROFILE_KEYS.index(cur))
             self._syncing = False
@@ -841,12 +843,14 @@ class PerformancePage(Adw.PreferencesPage):
         except (OSError, subprocess.SubprocessError):
             out = ''
         have = [k for k in PROFILE_KEYS if k + ':' in out]
-        if 'performance' in have:
-            self.ppd.set_subtitle(f"当前 {cur or '—'} · 支持 {len(have)} 档")
+        if not have:
+            self.ppd.set_subtitle('未检测到 power-profiles-daemon')
         else:
+            # 内核没有 platform_profile，PPD 永远只给两档；档位由 caihong-perf 直接写硬件，
+            # 所以这里只报告 PPD 的现状，不再把它当作可用档位的依据。
             self.ppd.set_subtitle(
-                f"当前 {cur or '—'} · 内核无 platform_profile，系统只有两档；"
-                '选「性能」会直接改频率，不经过电源服务')
+                f"PPD 只给出 {len(have)} 档（内核无 platform_profile）；"
+                '实际档位由 caihong-perf 直接写 CPU/GPU/刷新率')
 
     def _on_selected(self, row, _param):
         if self._syncing:
@@ -867,7 +871,7 @@ class PerformancePage(Adw.PreferencesPage):
             else:
                 self.toast(f'切换失败: {text.strip()[:120]}')
 
-        ctl_async(['profile', key], done)
+        ctl_async_root([PERF, key], done)
 
     def _apply_refresh(self, key):
         """pkexec 下的 caihong-ctl 可能连不上会话 bus，刷新率由 GUI 补一刀。"""
