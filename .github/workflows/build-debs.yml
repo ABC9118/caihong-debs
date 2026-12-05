@@ -7,7 +7,7 @@ name: build-debs
 #   做法：按镜像 /var/lib/dpkg/info/<pkg>.list 的归属把文件抽回来，再用 packaging/<pkg>/tree 覆盖。
 #
 # 两个曾把构建拖到一小时的坑，已固化在下面，别改回去：
-#   1. tar 抽文件必须 --no-recursion。.list 里有目录项，递归就会把整棵 /usr/share 抽进来
+#   1. 抽文件不能递归。.list 里有目录项，递归就会把整棵 /usr/share 抽进来
 #      （caihong-im 变成 1.1 GB 就是这么来的）。
 #   2. dpkg-deb 用 -Zzstd -z9，不要 -Zxz：xz 单线程压 1.4 GB 模块树要半小时。
 
@@ -46,7 +46,7 @@ jobs:
           set -e
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            zstd android-sdk-libsparse-utils dpkg-dev apt-utils gnupg
+            zstd android-sdk-libsparse-utils dpkg-dev apt-utils gnupg rsync
           df -h / | tail -1
 
       - name: 导入签名私钥
@@ -126,8 +126,7 @@ jobs:
           echo "镜像里 caihong-* 的 dpkg 记录数："
           ls /mnt/root/var/lib/dpkg/info/ | grep -c '^caihong-' || true
           sudo du -sh /mnt/root
-          # 镜像里的真实路径清单，一次算好：.list 里可能存在已被后装包覆盖/清理掉的路径，
-          # tar 只要遇到一个 Cannot stat 就整包失败（.16 里 caihong-boot 就是这么挂的）。
+          # 镜像里的真实路径清单，一次算好：.list 里可能存在已被后装包覆盖/清理掉的路径。
           ( cd /mnt/root && sudo find . -mindepth 1 -printf '%P\n' ) | LC_ALL=C sort > /tmp/root-exists.txt
           wc -l /tmp/root-exists.txt
 
@@ -160,9 +159,13 @@ jobs:
             comm -12 "/tmp/l0.$pkg" /tmp/root-exists.txt > "/tmp/l.$pkg"
             n=$(wc -l < "/tmp/l.$pkg")
             sudo mkdir -p "staging/$pkg"
-            if ! sudo tar -C "$ROOT" --no-recursion -cf - -T "/tmp/l.$pkg" 2>/dev/null \
-                 | sudo tar -C "staging/$pkg" -xpf - 2>/dev/null; then
-              echo "::error::$pkg 从镜像抽文件失败"
+            # 不用 tar -T + 管道：.list 里的路径顺序不保证父目录在前，残留差异会让
+            # 解包侧报 Cannot open 直接非 0 退出（.16/.17 连续挂在 caihong-boot）。
+            # rsync --files-from 不递归、自动补父目录、缺失项只记 warning（返回 23）。
+            rc=0
+            sudo rsync -a --no-recursive --files-from="/tmp/l.$pkg" "$ROOT/" "staging/$pkg/" || rc=$?
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 23 ] && [ "$rc" -ne 24 ]; then
+              echo "::error::$pkg 从镜像抽文件失败（rsync rc=$rc）"
               exit 1
             fi
             echo "$pkg <- $n 个路径, staging $(du -sh "staging/$pkg" | cut -f1)"
@@ -370,7 +373,7 @@ jobs:
           isz=$(stat -c%s dist/caihong-im_*.deb 2>/dev/null || echo 0)
           [ "$ksz" -gt 50000000 ] || { echo "::error::kernel 只有 $ksz 字节，模块没抓到"; fail=1; }
           [ "$psz" -gt 1000000 ]  || { echo "::error::platform 只有 $psz 字节，像空壳"; fail=1; }
-          [ "$isz" -lt 60000000 ] || { echo "::error::im 有 $isz 字节，tar 递归没关（--no-recursion）"; fail=1; }
+          [ "$isz" -lt 60000000 ] || { echo "::error::im 有 $isz 字节，抽文件递归了（--no-recursive）"; fail=1; }
           tot=$(du -cb dist/*.deb | tail -1 | cut -f1)
           echo "deb 合计 $((tot / 1048576)) MiB（不含 boot 镜像）"
           [ "$tot" -gt 150000000 ] || { echo "::error::deb 合计不足 150 MiB，明显没抓到镜像内容"; fail=1; }
