@@ -6,7 +6,9 @@ name: seed-cc2
 on:
   push:
     branches: [main]
-    paths: ['tools/cc-flashlight.diff']
+    paths:
+      - tools/cc-flashlight.diff
+      - .github/workflows/seed-cc2.yml
   workflow_dispatch:
 
 permissions:
@@ -39,8 +41,8 @@ jobs:
           fi
           python3 -m py_compile /tmp/new.py
           install -m 0755 /tmp/new.py "$P"
-          install -m 0755 /tmp/new.py "${P}-adw"
-          sha256sum "$P" "${P}-adw"
+          install -m 0755 /tmp/new.py "$P-adw"
+          sha256sum "$P" "$P-adw"
 
       - name: 提交
         run: |
@@ -52,9 +54,5 @@ jobs:
             echo "无变化"
             exit 0
           fi
-          git commit -m "caihong-control-center: 手电筒不传参数
-
-传 'toggle' 会被 caihong-flashlight-toggle 当成亮度档位（level=\${1:-40}），
-`caihong-flashlight on toggle` 直接失败，开关自己翻回去。不传参数即真正的
-"先查 status 再决定开/关"。"
+          git commit -m "caihong-control-center: 手电筒调用不传参数" -m "toggle 会被 caihong-flashlight-toggle 当成亮度档位（level=\${1:-40}），caihong-flashlight on toggle 直接失败，开关自己翻回去。不传参数才是真正的先查 status 再决定开/关。"
           git push
