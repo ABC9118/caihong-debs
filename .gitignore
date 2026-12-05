@@ -1,0 +1,5 @@
+# 构建中间产物：由 CI 产生，不进 git
+staging/
+dist/
+__pycache__/
+*.pyc
