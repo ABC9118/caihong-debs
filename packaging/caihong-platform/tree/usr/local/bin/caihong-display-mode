@@ -94,7 +94,7 @@ def main(argv):
     changed = 0
     picked = {}
     for lm in logical:
-        x, y, scale, transform, primary, specs, _lprops = lm
+        x, y, scale, transform, primary, specs = lm[:6]
         new_specs = []
         for spec in specs:
             conn = spec[0]
@@ -113,7 +113,7 @@ def main(argv):
             picked[conn] = best[3]
             new_specs.append((conn, best[0], {}))
         new_logical.append((int(x), int(y), float(scale), int(transform),
-                            bool(primary), new_specs, {}))
+                            bool(primary), new_specs))
 
     for conn in sorted(picked):
         print('%s: %.2f Hz' % (conn, picked[conn]))
@@ -122,11 +122,12 @@ def main(argv):
         print('已是目标档位')
         return 0
 
-    # 逻辑显示器是 (iiduba(ssa{sv})a{sv}) —— 7 个成员：x, y, scale, transform,
-    # primary, monitors, properties。旧代码漏写了最后那个 a{sv}，GVariant 构造直接
-    # TypeError（Tuple mismatches value's number of elements），所以这个脚本
-    # 从来没真正调到 ApplyMonitorsConfig ——「切刷新率没反应」就是这么来的。
-    args = GLib.Variant('(uua(iiduba(ssa{sv})a{sv})a{sv})',
+    # ApplyMonitorsConfig 入参里的逻辑显示器是 (iiduba(ssa{sv})) —— 6 个成员，
+    # 没有 properties；properties 只在 GetCurrentState 的返回值里出现（那边是 7 个）。
+    # 之前按 7 个构造，mutter 直接回 InvalidArgs：
+    #   消息的类型"(uua(iiduba(ssa{sv})a{sv})a{sv})"，与预期的
+    #   "(uua(iiduba(ssa{sv}))a{sv})"不匹配
+    args = GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
                         (int(serial), METHOD_TEMPORARY, new_logical, {}))
     try:
         proxy.call_sync('ApplyMonitorsConfig', args,
