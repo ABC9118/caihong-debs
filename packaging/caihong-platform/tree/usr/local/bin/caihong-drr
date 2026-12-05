@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""caihong-drr —— 屏幕静止时把刷新率降到 30Hz，有内容或有触摸时回当前档上限。
+
+两个检测信号都来自内核/合成器，不涉及任何软件解码：
+
+  1. GPU 中断速率 —— /proc/interrupts 里 gpu-irq 每秒增量。
+     真机实测：静止 9~13，拖窗 143~212，放视频 573~762。
+     注意 msm_mdss 那条是 vblank 中断，恒等于刷新率，用它判断内容是错的。
+  2. 输入空闲 —— org.gnome.Mutter.IdleMonitor.GetIdletime（毫秒）。
+
+判据：
+  gpu_rate >= ACTIVE_IRQ           -> 上限档（动画/视频）
+  idle_ms  <  IDLE_MS              -> 上限档（触摸/键鼠）
+  连续 DOWN_HOLD 个采样都低于阈值   -> 30Hz
+
+上限档读 /run/caihong-perf.current：power-saver 是 90，其余 120。
+切档动作交给 caihong-display-mode，本进程以登录用户身份跑。
+"""
+import subprocess
+import sys
+import time
+
+TICK = 0.5
+ACTIVE_IRQ = 40.0        # 次/秒，低于此认为画面静止
+IDLE_MS = 3000           # 触摸空闲阈值
+DOWN_HOLD = 4            # 连续多少个 TICK 满足才降档（2 秒）
+MIN_INTERVAL = 1.5       # 两次切档最小间隔，防抖
+LOW_HZ = 30
+
+DISPMODE = '/usr/local/bin/caihong-display-mode'
+PROFILE_FILE = '/run/caihong-perf.current'
+PROFILE_HZ = {
+    'power-saver': 90,
+    'saver': 90,
+    'balanced': 120,
+    'performance': 120,
+}
+
+
+def gpu_irq_total():
+    """所有 gpu-irq 行的计数之和；这机器只有一行，但不写死。"""
+    total = 0
+    try:
+        with open('/proc/interrupts') as fh:
+            for line in fh:
+                if 'gpu-irq' not in line:
+                    continue
+                for field in line.split(':', 1)[1].split():
+                    if field.isdigit():
+                        total += int(field)
+    except OSError:
+        return None
+    return total
+
+
+def idle_ms():
+    """问 mutter 要输入空闲毫秒数；拿不到时返回 None。"""
+    try:
+        out = subprocess.run(
+            ['gdbus', 'call', '--session',
+             '--dest', 'org.gnome.Mutter.IdleMonitor',
+             '--object-path', '/org/gnome/Mutter/IdleMonitor/Core',
+             '--method', 'org.gnome.Mutter.IdleMonitor.GetIdletime'],
+            capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    digits = ''.join(c for c in out.stdout if c.isdigit())
+    return int(digits) if digits else None
+
+
+def profile_hz():
+    try:
+        with open(PROFILE_FILE) as fh:
+            name = fh.read().strip()
+    except OSError:
+        return PROFILE_HZ['balanced']
+    return PROFILE_HZ.get(name, 120)
+
+
+def switch(hz):
+    try:
+        out = subprocess.run([DISPMODE, str(hz)],
+                             capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        print('切 %d Hz 失败: %s' % (hz, e), flush=True)
+        return False
+    if out.returncode != 0:
+        msg = (out.stderr or out.stdout).strip().replace('\n', ' ')
+        print('切 %d Hz 失败: %s' % (hz, msg), flush=True)
+        return False
+    print('切到 %d Hz' % hz, flush=True)
+    return True
+
+
+def main(argv):
+    once = '--once' in argv
+
+    prev_total = gpu_irq_total()
+    prev_t = time.monotonic()
+    if prev_total is None:
+        print('读不到 /proc/interrupts 里的 gpu-irq，退出', flush=True)
+        return 1
+
+    current_hz = None
+    down_streak = 0
+    last_switch = 0.0
+
+    while True:
+        time.sleep(TICK)
+        now = time.monotonic()
+        total = gpu_irq_total()
+        if total is None or prev_total is None:
+            prev_total, prev_t = total, now
+            continue
+
+        dt = now - prev_t
+        rate = (total - prev_total) / dt if dt > 0 else 0.0
+        prev_total, prev_t = total, now
+
+        idle = idle_ms()
+        cap = profile_hz()
+
+        active = rate >= ACTIVE_IRQ or (idle is not None and idle < IDLE_MS)
+        want = cap if active else LOW_HZ
+
+        if active:
+            down_streak = 0
+        else:
+            down_streak += 1
+
+        if once:
+            print('gpu %.1f/s  idle %s ms  上限 %d Hz  判定 %d Hz  连续静止 %d'
+                  % (rate, idle, cap, want, down_streak), flush=True)
+            return 0
+
+        if want == LOW_HZ and down_streak < DOWN_HOLD:
+            continue
+        if current_hz is not None and want == current_hz:
+            continue
+        if now - last_switch < MIN_INTERVAL:
+            continue
+
+        if switch(want):
+            current_hz = want
+            last_switch = now
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv))
+    except KeyboardInterrupt:
+        sys.exit(0)
