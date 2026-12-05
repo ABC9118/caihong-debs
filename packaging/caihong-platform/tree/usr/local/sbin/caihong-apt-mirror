@@ -1,9 +1,15 @@
 #!/bin/sh
-# caihong-apt-mirror —— 把 Ubuntu 官方源换成中科大镜像
+# caihong-apt-mirror —— 把 Ubuntu 官方源换成中科大镜像，并清掉镜像里带来的失效本地源
 #
 # 为什么换：ports.ubuntu.com / archive.ubuntu.com 在国内直连很慢，
 # 一次 apt update 能拖几分钟。只换主机名，不动 codename、不动组件、
 # 不删任何第三方源，所以即便以后升级代号也能继续用。
+#
+# 为什么要清本地源：基线 rootfs 里带着两条装系统时的残渣——
+#   deb file:/cdrom resolute main restricted
+#   deb file:/opt/caihong ./
+# 前者 /cdrom 早就不存在，后者目录里没有 Packages 索引，
+# 每次 apt update 都报两条错误，看上去像源配错了，实际跟镜像站无关。
 #
 # 保护：换完先试一次 apt update，不通就整批回滚，绝不把机器留在
 # “源全挂”的状态。
@@ -28,6 +34,23 @@ for f in $FILES; do
     cp -a "$f" "$BK/$i"
 done
 
+# ---- 1. 注释掉失效的本地源（仅老格式 deb 行，deb822 不动）----
+for f in $FILES; do
+    case "$f" in
+        *.sources) continue ;;
+    esac
+    # /cdrom：恒失效，直接注掉
+    sed -i -E 's@^[[:space:]]*(deb(-src)?[[:space:]]+[^[:space:]]*file:/cdrom.*)$@# \1@' "$f"
+    # /opt/caihong：目录不存在或没有 Packages 索引才注掉
+    if [ -f /opt/caihong/Packages ] || [ -f /opt/caihong/Packages.gz ] \
+       || [ -f /opt/caihong/Packages.xz ] || [ -f /opt/caihong/Packages.zst ]; then
+        :
+    else
+        sed -i -E 's@^[[:space:]]*(deb(-src)?[[:space:]]+[^[:space:]]*file:/opt/caihong.*)$@# \1@' "$f"
+    fi
+done
+
+# ---- 2. 官方主机换中科大 ----
 for f in $FILES; do
     sed -i \
         -e "s|https\?://archive\.ubuntu\.com/ubuntu|$MIRROR/ubuntu|g" \
