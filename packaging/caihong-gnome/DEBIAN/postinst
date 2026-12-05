@@ -24,6 +24,13 @@ configure)
         rm -rf "$TMPD"
     fi
 
+    # ---- 家目录属主纠正 ----
+    # 镜像构建里有目录（.local、.local/share）是 root 建的：meld 一启动就
+    # PermissionError: /home/ubuntu/.local/share/meld。统一纠一次，幂等。
+    if id ubuntu >/dev/null 2>&1; then
+        chown -R ubuntu:ubuntu /home/ubuntu 2>/dev/null || true
+    fi
+
     # 编译 gschema 与 dconf（tree/ 带来的配置不编译不生效）
     if command -v glib-compile-schemas >/dev/null 2>&1; then
         glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true

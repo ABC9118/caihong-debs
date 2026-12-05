@@ -1,0 +1,24 @@
+/* caihong：控制中心里的这几个固定命令不再要求输入密码。
+ *
+ * 根因：pkexec 的动作 ID 永远是 org.freedesktop.policykit.exec，它默认 auth_admin，
+ * 所以不做规则的话每次点「电源模式」「充电上限」都要输一次密码。
+ * 这里只放行 4 个绝对路径，且只对 sudo 组 / uid 1000 生效，别的仍是 auth_admin。
+ */
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.policykit.exec")
+        return null;
+
+    if (!subject.isInGroup("sudo") && subject.user !== "ubuntu")
+        return null;
+
+    var allowed = [
+        "/usr/local/sbin/caihong-perf",
+        "/usr/local/bin/caihong-ctl",
+        "/usr/bin/caihong-boot",
+        "/usr/local/bin/caihong-display-mode"
+    ];
+    if (allowed.indexOf(action.lookup("program")) >= 0)
+        return polkit.Result.YES;
+
+    return null;
+});
