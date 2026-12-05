@@ -1,0 +1,45 @@
+#!/bin/sh
+set -u
+
+# wcn7850 固件对 CN regdom 执行得比 cfg80211 更严格，会把整个 5G 扫描请求驳回
+# （ath12k: received scan start failure event）。默认用 world（00）让 5G 主动扫描可用。
+# 想去掉那几行注释、改回 CN 就跑 CAIHONG_WIFI_COUNTRY=CN caihong-wifi-regdom。
+COUNTRY="${CAIHONG_WIFI_COUNTRY:-00}"
+
+phy_has_country() {
+    iw reg get 2>/dev/null | awk -v c="$COUNTRY" '
+        /^phy#[0-9]+/ { in_phy = 1; next }
+        in_phy && $1 == "country" {
+            code = $2
+            sub(/:$/, "", code)
+            if (code == c) found = 1
+            in_phy = 0
+        }
+        END { exit(found ? 0 : 1) }
+    '
+}
+
+if [ "${1:-}" = "--wait" ]; then
+    i=0
+    while [ "$i" -lt 50 ]; do
+        for p in /sys/class/ieee80211/phy*; do
+            [ -e "$p" ] && break 2
+        done
+        sleep 0.1
+        i=$((i + 1))
+    done
+
+    iw reg set "$COUNTRY" >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 30 ]; do
+        if phy_has_country; then
+            exit 0
+        fi
+        [ "$((i % 5))" -eq 0 ] && iw reg set "$COUNTRY" >/dev/null 2>&1 || true
+        sleep 0.1
+        i=$((i + 1))
+    done
+    exit 0
+fi
+
+exec iw reg set "$COUNTRY"
