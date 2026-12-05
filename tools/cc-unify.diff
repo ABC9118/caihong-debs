@@ -17,12 +17,6 @@
  
  设计约束：
  - 所有 sysfs 读都可能失败，一律返回 None，界面显示“—”而不是崩
- - 写操作走 pkexec，异步，不阻 GUI 线程
- - 概览每张卡带 90 点迷你折线，1 秒采样、2 秒重绘
- - 充电状态以 battery/status 为准，不看 usb/online —— VOOC 走 charge pump，
-   usb/online 恒为 0，用它判断会把“正在快充”显示成“电池供电”
- - 刷新率直接调 caihong-display-mode（同会话，不需要 pkexec）
- """
 @@ -32,11 +35,16 @@
  gi.require_version('Gdk', '4.0')
  from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
