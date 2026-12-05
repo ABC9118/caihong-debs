@@ -16,6 +16,28 @@ configure)
     ldconfig || true
     systemctl --system daemon-reload || true
 
+    # ---- 默认中文 + 中国时区 ----
+    # /etc/default/locale 和 /etc/timezone 由 tree/ 带来；这里做 locale 数据与软链。
+    # 只在真机装包时跑，chroot 构建镜像时也跑（正是我们要的）。
+    if [ -f /etc/locale.gen ]; then
+        grep -q '^zh_CN.UTF-8 UTF-8' /etc/locale.gen ||
+            sed -i 's/^# *zh_CN\.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen
+        grep -q '^zh_CN.UTF-8 UTF-8' /etc/locale.gen ||
+            echo 'zh_CN.UTF-8 UTF-8' >> /etc/locale.gen
+    else
+        printf 'zh_CN.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n' > /etc/locale.gen
+    fi
+    if [ -x /usr/sbin/locale-gen ]; then
+        locale-gen >/dev/null 2>&1 || true
+    fi
+    if [ -f /usr/share/zoneinfo/Asia/Shanghai ]; then
+        ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+    fi
+    # dconf 系统库（若有）重新编译，让中文区域 / 键盘布局立即生效
+    if command -v dconf >/dev/null 2>&1; then
+        dconf update >/dev/null 2>&1 || true
+    fi
+
     # 旧版本里这个单元裸跑 resize2fs，在带 error 标记的 ext4 上必失败，
     # 于是被 mask 过。现在换成带判定的脚本，重新放出来。
     systemctl unmask caihong-grow-rootfs.service >/dev/null 2>&1 || true
