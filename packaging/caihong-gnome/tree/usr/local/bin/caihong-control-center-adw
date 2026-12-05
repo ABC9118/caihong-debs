@@ -124,13 +124,16 @@ class Collector:
         return val / 1000.0
 
     def cpu_temp(self):
+        # SM8650 各核温度节点命名不统一：cpu0/cpu1 是 cpuN_thermal，
+        # cpu2-cpu6 是 cpuN_bottom/_top，cpu7 还有 _middle。按前缀全收再取最高。
+        if not self.hw:
+            self._hw_index()
         vals = []
-        for i in range(8):
-            for suffix in ('_thermal', '_top_thermal', '_middle_thermal'):
-                t = self._temp(f'cpu{i}{suffix}')
+        for name in self.hw:
+            if re.fullmatch(r'cpu\d+_\w*thermal', name):
+                t = self._temp(name)
                 if t is not None:
                     vals.append(t)
-                    break
         return max(vals) if vals else None
 
     def gpu_temp(self):
@@ -179,11 +182,36 @@ class Collector:
         return (mx / 1e6) if mx else None
 
     def gpu_usage(self):
+        # 这套内核的 Adreno 走 msm DRM，不是下游 kgsl：
+        # devfreq 下没有 load 节点，kgsl-3d0 目录也不存在。
+        # 依次试：kgsl 百分比 -> kgsl busy/total -> drm 百分比 -> devfreq load。
+        v = rdi('/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage')
+        if v is not None:
+            return float(v)
+        raw = rd('/sys/class/kgsl/kgsl-3d0/gpubusy')
+        if raw:
+            parts = raw.split()
+            if len(parts) == 2:
+                try:
+                    busy, total = int(parts[0]), int(parts[1])
+                    if total > 0:
+                        return max(0.0, min(100.0, busy * 100.0 / total))
+                except ValueError:
+                    pass
+        for base in ('/sys/class/drm/card0/device', '/sys/class/drm/card0'):
+            v = rdi(base + '/gpu_busy_percentage')
+            if v is not None:
+                return float(v)
         for key in ('gpu_load', 'load', 'busy_percent', 'utilisation'):
             v = rdi(GPU + '/' + key)
             if v is not None:
                 return float(v)
         return None
+
+    def gpu_usage_known(self):
+        return os.path.isdir('/sys/class/kgsl/kgsl-3d0') or \
+            os.path.exists('/sys/class/drm/card0/device/gpu_busy_percentage') or \
+            os.path.exists(GPU + '/gpu_load')
 
     def memory(self):
         info = {}
@@ -232,28 +260,29 @@ class Collector:
         return (max(0.0, (rx - prev[0]) / dt), max(0.0, (tx - prev[1]) / dt))
 
     @staticmethod
-    def protocol(fast, usb_type):
-        m = re.search(r'owner=(\w+)', fast or '')
+    def protocol(fast, usb_type, diag=''):
+        # 充电协议有两个来源：PMIC 的 oneplus_fastchg_status（VOOC/PD 握手结果）
+        # 和 usb_type（方括号里是当前枚举到的充电器类型）。
+        # 前者为空时退回后者，两者都没有就留空，界面上不编造。
+        text = (fast or '') + ' ' + (diag or '')
+        m = re.search(r'owner=(\w+)', text)
         owner = m.group(1) if m else ''
-        if owner:
-            if owner == 'vooc':
-                g = re.search(r'generation=(\d+)', fast)
-                head = f'VOOC {g.group(1)} 代' if g else 'VOOC'
-                if 'vooc_pending=1' in fast:
-                    return head + '（握手）'
-                return head
-            if owner in ('pd', 'pps'):
-                if 'pps_available=1' in fast:
-                    return 'PD PPS'
-                return 'PD'
-            if owner == 'unknown':
-                return ''
+        if owner == 'vooc':
+            g = re.search(r'generation=(\d+)', text)
+            head = f'VOOC {g.group(1)}.0' if g else 'VOOC'
+            if 'vooc_pending=1' in text:
+                return head + ' 握手'
+            return head + ' 直充'
+        if owner in ('pd', 'pps'):
+            return 'PD PPS' if 'pps_available=1' in text else 'PD'
+        if owner and owner != 'unknown':
             return owner.upper()
         m = re.search(r'\[([^\]]+)\]', usb_type or '')
         if m:
             kind = m.group(1)
-            return {'SDP': 'USB SDP', 'DCP': 'DCP 充电器',
-                    'CDP': 'CDP', 'ACA': 'ACA', 'PD': 'PD'}.get(kind, kind)
+            return {'SDP': 'USB SDP', 'DCP': 'DCP 充电器', 'CDP': 'CDP',
+                    'ACA': 'ACA', 'PD': 'PD', 'PD_PPS': 'PD PPS',
+                    'PD_DRP': 'PD 双角色'}.get(kind, kind)
         return ''
 
     @staticmethod
@@ -283,7 +312,8 @@ class Collector:
             'behaviour': self._behaviour(),
             'pw_batt': self.power('voltage_now', 'current_now', BAT),
             'pw_cp': self.power('voltage_now', 'current_now', CP),
-            'proto': self.protocol(rd(FASTCHG), rd(USB + '/usb_type')),
+            'proto': self.protocol(rd(FASTCHG), rd(USB + '/usb_type'),
+                                   rd(DIAG)),
             'tcpu': self.cpu_temp(),
             'tgpu': self.gpu_temp(),
             'fcpu': self.cpu_freq_ghz(),
@@ -295,6 +325,8 @@ class Collector:
             'net': self.net_rates(iface),
             'iface': iface,
             'diag': rd(DIAG),
+            'usb_type': rd(USB + '/usb_type'),
+            'gpu_src': self.gpu_usage_known(),
         }
 
 
@@ -304,8 +336,9 @@ class Sparkline(Gtk.DrawingArea):
 
     def __init__(self, colors, fixed=None, zero_base=False, fill=True):
         super().__init__()
-        self.set_content_height(54)
+        self.set_content_height(96)
         self.set_hexpand(True)
+        self.set_valign(Gtk.Align.FILL)
         self.colors = colors
         self.bufs = [[] for _ in colors]
         self.fixed = fixed          # (lo, hi) 固定量程，None 则自动
@@ -402,12 +435,10 @@ class ChartCard(Gtk.Box):
 
     def __init__(self, title, colors, fixed=None, zero_base=False, fill=True):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.add_css_class('card')
-        self.set_margin_top(5)
-        self.set_margin_bottom(5)
-        self.set_margin_start(5)
-        self.set_margin_end(5)
+        self.set_margin_top(4)
+        self.set_margin_bottom(4)
         self.set_hexpand(True)
+        self.set_valign(Gtk.Align.START)
 
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         inner.set_margin_top(12)
@@ -421,7 +452,7 @@ class ChartCard(Gtk.Box):
         cap.add_css_class('dim-label')
         cap.set_hexpand(True)
         self.value = Gtk.Label(label='—', xalign=1)
-        self.value.add_css_class('title-4')
+        self.value.add_css_class('title-2')
         self.value.add_css_class('numeric')
         head.append(cap)
         head.append(self.value)
@@ -449,6 +480,8 @@ class ChartCard(Gtk.Box):
 
 # ---------------------------------------------------------------- 概览页
 class OverviewPage(Adw.PreferencesPage):
+    """纵向单列：每个状态独占一行，折线撑满宽度，页面整体滚动。"""
+
     def __init__(self):
         super().__init__()
         self.set_title('概览')
@@ -456,16 +489,20 @@ class OverviewPage(Adw.PreferencesPage):
         self.col = Collector()
 
         group = Adw.PreferencesGroup(title='实时状态')
-        group.set_description('最近 90 秒，每秒采样一次')
+        group.set_description('最近 90 秒 · 每秒采样一次 · 向下滚动查看全部')
         self.add(group)
 
-        flow = Gtk.FlowBox()
-        flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        flow.set_max_children_per_line(4)
-        flow.set_min_children_per_line(2)
-        flow.set_homogeneous(True)
-        flow.set_row_spacing(4)
-        flow.set_column_spacing(4)
+        # 采集异常横幅：平时隐藏，出错时把类型和信息直接摆在页首
+        self.err_row = Adw.PreferencesRow()
+        self.err_row.set_activatable(False)
+        self.err = Gtk.Label(xalign=0, wrap=True)
+        self.err.add_css_class('caption')
+        self.err.add_css_class('error')
+        self.err.set_margin_top(4)
+        self.err.set_margin_bottom(4)
+        self.err_row.set_child(self.err)
+        self.err_row.set_visible(False)
+        group.add(self.err_row)
 
         self.c_batt = ChartCard('电量', [C_GREEN], fixed=(0, 100))
         self.c_power = ChartCard('功率', [C_TEAL, C_ORANGE],
@@ -479,24 +516,32 @@ class OverviewPage(Adw.PreferencesPage):
         self.c_mem = ChartCard('内存', [C_TEAL], fixed=(0, 100))
         self.c_net = ChartCard('网络', [C_TEAL, C_GRAY], zero_base=True, fill=False)
 
-        for card in (self.c_batt, self.c_power, self.c_tcpu, self.c_tgpu,
-                     self.c_fcpu, self.c_fgpu, self.c_ucpu, self.c_ugpu,
-                     self.c_mem, self.c_net):
-            flow.append(card)
+        self.cards = [self.c_batt, self.c_power, self.c_tcpu, self.c_tgpu,
+                      self.c_fcpu, self.c_fgpu, self.c_ucpu, self.c_ugpu,
+                      self.c_mem, self.c_net]
 
-        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        wrap.set_margin_top(6)
-        wrap.append(flow)
-        row = Adw.PreferencesRow()
-        row.set_activatable(False)
-        row.set_child(wrap)
-        group.add(row)
+        for card in self.cards:
+            row = Adw.PreferencesRow()
+            row.set_activatable(False)
+            row.set_child(card)
+            group.add(row)
 
     @staticmethod
     def _fmt_temp(v):
         return f'{v:.1f}°' if v is not None else '—'
 
     def tick(self):
+        try:
+            self._tick_once()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            last = traceback.format_exc().strip().splitlines()[-1]
+            self.err.set_label(f'采集失败：{type(exc).__name__}: {exc}  ({last})')
+            self.err_row.set_visible(True)
+        else:
+            self.err_row.set_visible(False)
+
+    def _tick_once(self):
         s = self.col.snapshot()
 
         cap = s['cap']
@@ -507,32 +552,43 @@ class OverviewPage(Adw.PreferencesPage):
                         cap if cap is not None else None)
 
         pb, pc = s['pw_batt'], s['pw_cp']
+        proto = s['proto'] or ''
+        usb = s['usb_type'] or ''
         if pb is not None or pc is not None:
             main = pb if pb is not None else (pc or 0.0)
-            self.c_power.set(f'{abs(main):.1f} W',
-                             s['proto'] or st_cn,
-                             pc, pb)
+            sub = proto or st_cn
+            if not proto and usb:
+                sub = f'{st_cn} · {usb.split()[-1]}'
+            self.c_power.set(f'{abs(main):.1f} W', sub, pc, pb)
         else:
             self.c_power.set('—', '无功率节点', None, None)
 
         self.c_tcpu.set(self._fmt_temp(s['tcpu']),
-                        '8 核最高' if s['tcpu'] is not None else '无温度节点',
+                        '全核最高' if s['tcpu'] is not None else '无温度节点',
                         s['tcpu'])
         self.c_tgpu.set(self._fmt_temp(s['tgpu']),
                         'Adreno' if s['tgpu'] is not None else '无温度节点',
                         s['tgpu'])
 
-        self.c_fcpu.set(f"{s['fcpu']:.2f} GHz" if s['fcpu'] else '—', '最高 cluster',
-                        s['fcpu'])
+        self.c_fcpu.set(f"{s['fcpu']:.2f} GHz" if s['fcpu'] else '—',
+                        '最高 cluster', s['fcpu'])
         fg, fgmax = s['fgpu'], s['fgpu_max']
         self.c_fgpu.set(f'{fg:.0f} MHz' if fg else '—',
                         f'上限 {fgmax:.0f} MHz' if fgmax else '无 devfreq',
                         fg)
 
-        self.c_ucpu.set(f"{s['ucpu']:.0f}%" if s['ucpu'] is not None else '—',
-                        '1 秒平均', s['ucpu'])
-        self.c_ugpu.set(f"{s['ugpu']:.0f}%" if s['ugpu'] is not None else '—',
-                        'devfreq load', s['ugpu'])
+        ucpu = s['ucpu']
+        self.c_ucpu.set(f'{ucpu:.0f}%' if ucpu is not None else '—',
+                        '1 秒平均' if ucpu is not None else '采样未就绪',
+                        ucpu)
+        ugpu = s['ugpu']
+        if ugpu is not None:
+            why = '100 分制'
+        elif s.get('gpu_src'):
+            why = '节点读不到'
+        else:
+            why = '内核未暴露'
+        self.c_ugpu.set(f'{ugpu:.0f}%' if ugpu is not None else '—', why, ugpu)
 
         m = s['mem']
         if m and m['pct'] is not None:
@@ -1296,8 +1352,18 @@ class MainWindow(Adw.ApplicationWindow):
         if page is not None:
             try:
                 page.tick()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                # 不再静默：写到 stderr（终端启动可见）+ 概览页错误条
+                import traceback
+                traceback.print_exc()
+                ov = self.pages.get('overview')
+                if ov is not None and page is not ov:
+                    try:
+                        ov.err.set_label(f'{name} 页异常：'
+                                         f'{type(exc).__name__}: {exc}')
+                        ov.err_row.set_visible(True)
+                    except Exception:  # noqa: BLE001
+                        pass
         return True
 
     def _on_close(self, _win):
