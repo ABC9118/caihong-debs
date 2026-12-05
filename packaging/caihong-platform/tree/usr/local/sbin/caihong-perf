@@ -10,7 +10,7 @@
 # 所以省电档不能换 governor，只能压 scaling_max_freq。
 #
 # 用法：caihong-perf {saver|balanced|performance} [--print]
-# 需要 root（写 sysfs）。
+# 需要 root（写 sysfs）。当前档位记在 /run/caihong-perf.current 供 UI 读取。
 set -eu
 
 MODE="${1:-balanced}"
@@ -20,14 +20,17 @@ PRINT_ONLY=0
 GPU=/sys/class/devfreq/3d00000.gpu
 CPUFREQ=/sys/devices/system/cpu/cpufreq
 DISPMODE=/usr/local/bin/caihong-display-mode
+STATE=/run/caihong-perf.current
 
 # 每档：CPU 上限百分比 / GPU 目标频率(Hz) / 刷新率
 case "$MODE" in
     power-saver|saver)
+        MODE=power-saver
         PCT=30  GPU_TARGET=500000000   HZ=90  LABEL="省电" ;;
     balanced)
         PCT=60  GPU_TARGET=680000000   HZ=120 LABEL="均衡" ;;
     performance|perf)
+        MODE=performance
         PCT=100 GPU_TARGET=834000000   HZ=120 LABEL="性能" ;;
     *)
         echo "用法: caihong-perf {saver|balanced|performance} [--print]" >&2
@@ -99,4 +102,7 @@ if [ -x "$DISPMODE" ] && [ "$PRINT_ONLY" = "0" ]; then
     "$DISPMODE" "$HZ" >/dev/null 2>&1 || echo "  刷新率切换失败: $HZ Hz" >&2
 fi
 
-[ "$PRINT_ONLY" = "1" ] || echo "完成"
+if [ "$PRINT_ONLY" = "0" ]; then
+    echo "$MODE" > "$STATE" 2>/dev/null || true
+    echo "完成"
+fi
