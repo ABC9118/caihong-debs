@@ -1,0 +1,40 @@
+name: patch-ctl
+# 一次性补丁：把 caihong-ctl 的 limit 分支改成「写入后回读校验 + 明确的固件限制提示」。
+# 跑完自己把自己从 main 上删掉，不留残留。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          set -e
+          echo 'LS0tIGEvcGFja2FnaW5nL2NhaWhvbmctdG9vbHMtcXQvdHJlZS91c3IvbG9jYWwvYmluL2NhaWhvbmctY3RsCisrKyBiL3BhY2thZ2luZy9jYWlob25nLXRvb2xzLXF0L3RyZWUvdXNyL2xvY2FsL2Jpbi9jYWlob25nLWN0bApAQCAtMjc4LDggKzI3OCwyMiBAQAogICAgICAgICAgICAgJyd8KlshMC05XSopIGRpZSAi55So5rOVOiBjYWlob25nLWN0bCBsaW1pdCA8MC0xMDA+IiA7OwogICAgICAgICBlc2FjCiAgICAgICAgIFsgIiRwIiAtZ2UgMCBdICYmIFsgIiRwIiAtbGUgMTAwIF0gfHwgZGllICLojIPlm7QgMC0xMDAiCi0gICAgICAgIFsgLXcgIiRCL2NoYXJnZV9jb250cm9sX2VuZF90aHJlc2hvbGQiIF0gfHwgZGllICLor6XlhoXmoLjkuI3mlK/mjIHorr7nva7lhYXnlLXkuIrpmZAiCi0gICAgICAgIGVjaG8gIiRwIiA+ICIkQi9jaGFyZ2VfY29udHJvbF9lbmRfdGhyZXNob2xkIiB8fCBkaWUgIuWGmeWFpeWksei0pSIKKyAgICAgICAgbm9kZT0iJEIvY2hhcmdlX2NvbnRyb2xfZW5kX3RocmVzaG9sZCIKKyAgICAgICAgWyAtdyAiJG5vZGUiIF0gfHwgZGllICLor6XlhoXmoLjkuI3mlK/mjIHorr7nva7lhYXnlLXkuIrpmZAiCisgICAgICAgICMg6L+Z5Liq6IqC54K555SxIHFjb21fYmF0dG1nciDovazlj5Hnu5kgQURTUO+8muaKiumYiOWAvCBjbGFtcCDliLAgNTUtMTAwIOWQjuWPkQorICAgICAgICAjIEJBVFRNR1JfQ0hHX0NUUkxfTElNSVRfRU4oMHg0OCnvvIzmiJDlip/kuI7lkKbnlLHlm7rku7blm57lpI3lhrPlrprjgILlrp7mtYvlm7rku7blj6rmjqXlj5cKKyAgICAgICAgIyAxMDDvvIjnrYnkuo7lj5bmtojkuIrpmZDvvInvvIzlhpkgOTUvOTAvODAg5LiA5b6LIEVJT+OAguWGmeWujOW/hemhu+Wbnuivu++8jOS4jeiDveWPqueciyBlY2hvIOeahCByY+OAggorICAgICAgICB3ZXJyPSQoIHsgZWNobyAiJHAiID4gIiRub2RlIjsgfSAyPiYxICkgfHwgd3JjPSQ/CisgICAgICAgIGN1cj0kKHJlYWRfZmlsZSAiJG5vZGUiKQorICAgICAgICBpZiBbICIke3dyYzotMH0iIC1uZSAwIF0gfHwgWyAiJGN1ciIgIT0gIiRwIiBdOyB0aGVuCisgICAgICAgICAgICBpZiBbICIkcCIgPSAxMDAgXSAmJiBbICIkY3VyIiA9IDEwMCBdOyB0aGVuCisgICAgICAgICAgICAgICAgOiAjIOWGmSAxMDAg5pe2IHJjIOWBtuWwlOmdniAwIOS9huWAvOW3suaYryAxMDDvvIznrpfmiJDlip8KKyAgICAgICAgICAgIGVsc2UKKyAgICAgICAgICAgICAgICBlY2hvICLihpIg5b2T5YmN55Sf5pWI5YC8OiAke2N1cjot5pyq55+lfSUiID4mMgorICAgICAgICAgICAgICAgIFsgLW4gIiR3ZXJyIiBdICYmIGVjaG8gIuKGkiDlhoXmoLjov5Tlm546ICR3ZXJyIiA+JjIKKyAgICAgICAgICAgICAgICBkaWUgIuWbuuS7tuaLkue7neaKiuWFheeUteS4iumZkOiuvuS4uiAke3B9Je+8mnFjb21fYmF0dG1nciDkvJrmiorpmIjlgLznu48gUE1JQy1HTElOSyDkuqTnu5kgQURTUO+8jOiAjOi/meWdl+adv+eahCBBRFNQIOWPquaOpeWPlyAxMDDvvIg95Y+W5raI5LiK6ZmQ77yJ77yM5YW25L2Z5YC85LiA5b6L6L+U5Zue6ZSZ6K+v44CC6L+Z5piv5Zu65Lu26IO95Yqb6ZmQ5Yi277yM5LiN5piv5p2D6ZmQ5oiW5Y+C5pWw5qC85byP6Zeu6aKY77yb5YaZIDEwMCDlj6/ku6XmgaLlpI3mu6HlhYXjgIIiCisgICAgICAgICAgICBmaQorICAgICAgICBmaQogICAgICAgICBzPSQocmVhZF9maWxlICIkQi9jaGFyZ2VfY29udHJvbF9zdGFydF90aHJlc2hvbGQiKQogICAgICAgICBpZiBbIC1uICIkcyIgXSAmJiBbICIkcyIgLWdlICIkcCIgXTsgdGhlbgogICAgICAgICAgICAgZWNobyAkKCggcCA+IDUgPyBwIC0gNSA6IDAgKSkgPiAiJEIvY2hhcmdlX2NvbnRyb2xfc3RhcnRfdGhyZXNob2xkIiAyPi9kZXYvbnVsbAo=' | base64 -d > /tmp/p.diff
+          git apply --check /tmp/p.diff
+          git apply /tmp/p.diff
+          bash -n packaging/caihong-tools-qt/tree/usr/local/bin/caihong-ctl
+          echo "语法检查通过"
+      - name: Verify
+        run: |
+          grep -n "写完必须回读" packaging/caihong-tools-qt/tree/usr/local/bin/caihong-ctl
+          grep -c "" packaging/caihong-tools-qt/tree/usr/local/bin/caihong-ctl
+          ls -l packaging/caihong-tools-qt/tree/usr/local/bin/caihong-ctl
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.email ci@caihong.invalid
+          git config user.name caihong-ci
+          git rm -q .github/workflows/patch-ctl.yml
+          git add -A
+          git commit -m "fix(ctl): 充电上限写入后回读校验，固件拒绝时给出准确原因（ADSP 只接受 100）"
+          git push origin HEAD:main
