@@ -11,6 +11,19 @@ configure)
         [ -f "$f" ] && chmod 0755 "$f" 2>/dev/null || true
     done
 
+    # TouchUp：GNOME 50 触摸交互增强。构建时取一次，失败不致命。
+    # ?shell_version=50 必须带，否则拿到的是针对其他 Shell 版本打的包。
+    EXT=/usr/share/gnome-shell/extensions/touchup@mityax
+    if [ ! -f "$EXT/metadata.json" ] && command -v curl >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+        TMPD=$(mktemp -d)
+        if curl -fsSL --retry 3 --max-time 60 -o "$TMPD/t.zip" \
+            "https://extensions.gnome.org/download-extension/touchup@mityax.shell-extension.zip?shell_version=50"; then
+            mkdir -p "$EXT"
+            unzip -oq "$TMPD/t.zip" -d "$EXT" 2>/dev/null || true
+        fi
+        rm -rf "$TMPD"
+    fi
+
     # 编译 gschema 与 dconf（tree/ 带来的配置不编译不生效）
     if command -v glib-compile-schemas >/dev/null 2>&1; then
         glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
