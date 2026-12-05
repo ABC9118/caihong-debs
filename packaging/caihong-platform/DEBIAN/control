@@ -1,12 +1,12 @@
 Package: caihong-platform
-Version: 0.1.0
+Version: 0.1.1
 Architecture: arm64
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: admin
 Priority: optional
 Depends: systemd, udev, kmod, e2fsprogs, network-manager, bluez,
- alsa-ucm-conf, iio-sensor-proxy, python3, polkitd, zstd, dosfstools
+ alsa-ucm-conf, iio-sensor-proxy, python3, polkitd, zstd, dosfstools, iw
 Replaces: bluez, alsa-ucm-conf
 Recommends: openssh-server, tuned
 Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
@@ -17,6 +17,10 @@ Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
  Also ships two device-specific overrides of distro conffiles: bluez's
  /etc/bluetooth/main.conf and alsa-ucm-conf's SM8650-MTP.conf (Replaces:
  takes them over per Debian policy 7.6.1). See packaging/overrides.tsv.
+ .
+ iw is a hard dependency: caihong-wifi-regdom / caihong-wifi-regdom.service
+ 用它把监管域从 CN 改成 world（00）。wcn7850 固件对 CN 执行得太严，
+ 会把 5GHz 非 DFS 信道整个从 phy 里抹掉。
  .
  The power knob ships as a tuned profile (/etc/tuned/profiles/caihong),
  but tuned itself is only a Recommends: plasma-desktop may pull
