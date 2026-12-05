@@ -1,0 +1,14 @@
+[Unit]
+Description=Caihong: suppress on-screen keyboard while a Bluetooth keyboard is connected
+Documentation=file:///usr/local/sbin/caihong-btkbd-guard
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/caihong-btkbd-guard
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
