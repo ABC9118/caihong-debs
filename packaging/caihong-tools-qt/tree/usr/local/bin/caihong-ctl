@@ -73,6 +73,7 @@ show_status() {
     echo "fastchg=$(read_file "$FASTCHG")"
     echo "limit_start=$(read_file "$B/charge_control_start_threshold")"
     echo "limit_end=$(read_file "$B/charge_control_end_threshold")"
+    echo "limit_soft=$(read_file /etc/caihong/charge-limit)"
     echo "diag=$(read_file "$DIAG")"
     echo "profile=$(powerprofilesctl get 2>/dev/null)"
     echo "gpu_cur=$(read_file "$GPUFREQ/cur_freq")"
@@ -275,7 +276,7 @@ case "$cmd" in
     limit)
         p="${2:-}"
         case "$p" in
-            ''|*[!0-9]*) die "用法: caihong-ctl limit <0-100>" ;;
+            ''|*[!0-9]*) die "用法: caihong-ctl limit <80|90|100>（100=取消上限）" ;;
         esac
         [ "$p" -ge 0 ] && [ "$p" -le 100 ] || die "范围 0-100"
         node="$B/charge_control_end_threshold"
@@ -291,7 +292,17 @@ case "$cmd" in
             else
                 echo "→ 当前生效值: ${cur:-未知}%" >&2
                 [ -n "$werr" ] && echo "→ 内核返回: $werr" >&2
-                die "固件拒绝把充电上限设为 ${p}%：qcom_battmgr 会把阈值经 PMIC-GLINK 交给 ADSP，而这块板的 ADSP 只接受 100（=取消上限），其余值一律返回错误。这是固件能力限制，不是权限或参数格式问题；写 100 可以恢复满充。"
+                [ "$p" -ge 100 ] && die "写 ${p}% 失败，读回 ${cur:-?}%"
+                # 固件只接受 100，80/90 落到软件到点停充（caihong-charge-limit.timer）
+                mkdir -p /etc/caihong
+                echo "$p" > /etc/caihong/charge-limit
+                [ -x /usr/local/sbin/caihong-charge-limit ] && /usr/local/sbin/caihong-charge-limit || true
+                command -v systemctl >/dev/null 2>&1 && \
+                    systemctl enable --now caihong-charge-limit.timer >/dev/null 2>&1 || true
+                echo "充电上限 ${p}% 已启用（到点停充；内核级限流固件不接受）"
+                echo "hint=停在 ${p}% 时状态显示「未充电」，插拔线不会绕过；恢复满充看 caihong-ctl limit 100"
+                show_status
+                exit 0
             fi
         fi
         s=$(read_file "$B/charge_control_start_threshold")

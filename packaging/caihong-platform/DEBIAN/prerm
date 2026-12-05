@@ -5,7 +5,8 @@ UNITS="caihong-adbd caihong-audio-route caihong-autocharge caihong-backlight-def
  caihong-bluetooth-autostart caihong-boot-mark caihong-charge caihong-grow-rootfs \
  caihong-hardware-mac caihong-keyboard caihong-mark-boot-successful caihong-pen-button \
  caihong-wifi-regdom caihong-backlight-restore caihong-clean-pogo-kde \
- caihong-fix-kwin-brightness caihong-display-input"
+ caihong-fix-kwin-brightness caihong-display-input \
+ caihong-charge-limit.timer"
 
 case "$1" in
 remove|upgrade|deconfigure)

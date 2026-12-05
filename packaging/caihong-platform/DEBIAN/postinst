@@ -8,7 +8,8 @@ UNITS="caihong-adbd caihong-audio-route caihong-autocharge caihong-backlight-def
  caihong-ppd-bridge \
  caihong-bluetooth-late-autostart.timer \
  caihong-pen-autoconnect.timer caihong-pen-charge.timer caihong-pen-pair.timer \
- caihong-rtc-sync.timer caihong-boot-init"
+ caihong-rtc-sync.timer caihong-boot-init \
+ caihong-charge-limit.timer"
 
 GRAPHICAL_UNITS="caihong-backlight-restore caihong-clean-pogo-kde caihong-fix-kwin-brightness \
  caihong-display-input caihong-pwrkey-gnome"
