@@ -1,0 +1,42 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: arm64
+Codename: resolute
+Components: main
+Date: Sat, 05 Dec 2026 16:30:07 +0000
+Label: caihong
+Origin: caihong
+Suite: stable
+MD5Sum:
+ 2906de5d6f16fe4014e79eb811517f65              140 Release
+ 6f968b24b1e157ca6dc7eb2b6cfde1e7            16164 main/binary-arm64/Packages
+ 2c6104e7d5a12729e41034711a58d194             6555 main/binary-arm64/Packages.gz
+SHA1:
+ 276a136210d68430c066202d91fe659881b2c292              140 Release
+ e6c4f691888fcfa557bb2a77198599a177df0255            16164 main/binary-arm64/Packages
+ ca129a79e00b893858c4f95d635adc199702bb2f             6555 main/binary-arm64/Packages.gz
+SHA256:
+ d6563dccbdf4a47bb126478ec00136630d7f63ff3fa2f5a00cd33e9b5ebf9446              140 Release
+ 12eaea62cd3c9952738451e3edd35963ff32ca8d21b39cf155d3ff61a434eeb2            16164 main/binary-arm64/Packages
+ 9c57e636e76e40b66b3617f86374c3fa36e6bdee7bacd979c091599f2f51a646             6555 main/binary-arm64/Packages.gz
+SHA512:
+ 224b2b72d831b09686bd3105ffcf3e959131b3ad1a2f90b9852fb443762027a608d5eaebf9f68a684c55af78cd02c408b6b5f6ef33c5bd4c084dc7d51b3ba3eb              140 Release
+ 67e0ba9456345ef3f774415119a4699bfd5c0bb8bc454ed44bdcb9b97fabe754ef622a4659b7c1d80bd67cf601798b9e3027e2773efdd298de13b826374cb1ae            16164 main/binary-arm64/Packages
+ b3ad11dac924db93d5c86793a35ccfd2f133a39c01ee3f8ac0c88dfd087c6eeb47261c3216c2018294020545d201128803fb22ae79ad9e0dd93722d214b07ec9             6555 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEETMPncQgHNLixZAaZRCJWdUPsGK4FAmsUPA8ACgkQRCJWdUPs
+GK4XHA//dSxDqleieBGtFJG+siliQw6rK1bsz2MLEzYOXtgqetGfu6Unu4DVouGR
+uafUjEa3tlNxh5zLYW1u9cDmXxa3/ziO/hENBckmEEoIFf2hd5hZnj2dneMTMnwK
+sBRgvrUHK+Eq2SV865azo7gSf3Uv/EdNFZzxcqPuKpn/O5DqHxG9zeh20Wnbvau3
+DUhvPSMOHnNNPyAhHSyLXhLxB9j50hQ2iSWB+S1wlnLojEh4DVCywu8dtDzUWYZv
+ek19x6XdEw2H4GiM029D4HcsCJOrQDakjtxlUn5xNGFQYmo3K4cDMzYWHtFA1vlG
+x6fd8xU/frZRNrE5rUL4heFjPiuT7DcCQjUyhImMJ4y4of1OxB48lXvA6qBCXqNF
+XYKKOxbB+jXArqZR5xEzG08gfv+K0fy+Juy9VWA1gWXSDfH84hor67D3f9y2R4rR
+IILRPNNNSPeUD26UvBKyI/6RujwQDT0mogxMsiGKDrbpu2UiYg7Rhh8Xc1JDfZEc
+65Y2L5SRTan8nZ1idDBE1L3pGI/ELNvc6oLha8x1VhQVwKfvi80efSuHQ8x5Lpfg
+hrFUuOKFZFi+5pqvzB4Q9DBFEeXIibyQ2Y/0/HnFOsj53/zAJiRzPdYt7DtKylPb
+xMpf0rqrTjRzQxZ2kTChzNkGmOGf1Ub04mfpxvzIhHleJG/zy7A=
+=nHr8
+-----END PGP SIGNATURE-----
