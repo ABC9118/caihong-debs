@@ -62,13 +62,16 @@ configure)
     done
 
     # ---- RTC 写回 ----
-    # 硬件 RTC 从 1970 开始走，开机到 NTP 同步之间时间永远是错的。
-    # chrony 的 rtcsync 走 adjtimex 路径，不依赖 /dev/rtc0 字符设备，
-    # 比 hwclock -w 稳；/dev/rtc0 若能被 udev 创建，hwclock 也会跟着工作。
-    if [ -f /etc/chrony/chrony.conf ]; then
-        grep -qE '^[[:space:]]*rtcsync' /etc/chrony/chrony.conf ||
-            printf '\n# caihong: 把系统时间写回硬件 RTC\nrtcsync\n' >> /etc/chrony/chrony.conf
-        systemctl try-restart chrony >/dev/null 2>&1 || true
+    # /dev/rtc0 在 sm8650 上存在且权限正常，但 rtc-pm8xxx 在部分固件上只实现
+    # read_time，写会返回 ENODEV。所以不能无脑加 rtcsync：先实测一次，
+    # 能写才配，否则 chrony 每 11 分钟刷一条错误日志。
+    if [ -f /etc/chrony/chrony.conf ] && [ -c /dev/rtc0 ] && \
+       command -v hwclock >/dev/null 2>&1; then
+        if hwclock -w -f /dev/rtc0 >/dev/null 2>&1; then
+            grep -qE '^[[:space:]]*rtcsync' /etc/chrony/chrony.conf ||
+                printf '\n# caihong: 把系统时间写回硬件 RTC\nrtcsync\n' >> /etc/chrony/chrony.conf
+            systemctl try-restart chrony >/dev/null 2>&1 || true
+        fi
     fi
 
     # 自编 PPD 不再保留：只装 tuned profile，tuned 在就给个档位。
