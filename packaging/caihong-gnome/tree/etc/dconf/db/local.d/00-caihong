@@ -8,6 +8,15 @@ disable-while-typing=true
 
 [org/gnome/desktop/interface]
 enable-animations=true
+clock-format='24h'
+
+# 区域与语言：中文优先，格式表用 zh_CN
+[system/locale]
+region='zh_CN.UTF-8'
+
+[org/gnome/desktop/input-sources]
+sources=[('xkb','cn')]
+xkb-options=[]
 
 # 电源键：交给 caihong-pwrkey-gnome 守护（短按息屏 / 长按弹关机确认）。
 # 必须写在这里，不能只靠 gschema override：override 只是“默认值”，
