@@ -1,5 +1,5 @@
 Package: caihong-platform
-Version: 0.1.2
+Version: 0.1.3
 Architecture: arm64
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
@@ -9,7 +9,7 @@ Depends: systemd, udev, kmod, e2fsprogs, network-manager, bluez,
  alsa-ucm-conf, iio-sensor-proxy, python3, polkitd, zstd, dosfstools, iw,
  util-linux-extra
 Replaces: bluez, alsa-ucm-conf
-Recommends: openssh-server, tuned, chrony
+Recommends: openssh-server, chrony, power-profiles-daemon | tuned
 Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
  Udev rules, systemd units, CLI helpers and system configuration for the
  OnePlus Pad Pro (OPD2404 / SM8650). Contains nothing that depends on a
@@ -25,6 +25,11 @@ Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
  .
  util-linux-extra is a hard dependency for hwclock; chrony is a Recommends
  because systemd-timesyncd may own the clock on some images.
+ .
+ power-profiles-daemon is a Recommends and caihong-ppd-bridge listens to it:
+ the kernel has no platform_profile, so PPD's own profiles do nothing, and
+ the bridge rewrites them into caihong-perf calls that actually touch
+ scaling_max_freq, GPU max_freq and refresh rate.
  .
  The power knob ships as a tuned profile (/etc/tuned/profiles/caihong),
  but tuned itself is only a Recommends: plasma-desktop may pull
