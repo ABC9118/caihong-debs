@@ -1,0 +1,33 @@
+#!/bin/sh
+# 开机把根文件系统扩到分区大小。
+#
+# 30 GiB 镜像刷进 30 GiB 分区时这里什么都不做；只有刷进更大的分区才真正扩容。
+# 在线 resize2fs 在已挂载的 / 上需要 CAP_SYS_RESOURCE，而且 ext4 一旦带
+# EXT4_ERROR_FS 标记（dumpe2fs 里显示 clean with errors）会直接拒绝，
+# 报错文案还是误导人的“没有调整文件系统大小的权限”。
+# 所以这里失败一律静默，只做能做的事，绝不让开机日志多一行红字。
+set -u
+
+MARK=/var/lib/caihong-rootfs-grown
+[ -e "$MARK" ] && exit 0
+
+DEV="$(findmnt -no SOURCE / 2>/dev/null)"
+[ -n "$DEV" ] && [ -b "$DEV" ] || exit 0
+
+PART=$(blockdev --getsize64 "$DEV" 2>/dev/null) || exit 0
+INFO=$(dumpe2fs -h "$DEV" 2>/dev/null) || exit 0
+CNT=$(printf '%s\n' "$INFO" | awk -F: '/^Block count:/{gsub(/ /,"",$2);print $2}')
+BSZ=$(printf '%s\n' "$INFO" | awk -F: '/^Block size:/{gsub(/ /,"",$2);print $2}')
+[ -n "$CNT" ] && [ -n "$BSZ" ] || exit 0
+FS=$(( CNT * BSZ ))
+
+# 差额不足 1 GiB 视为已经铺满，直接打标记
+if [ $(( PART - FS )) -lt 1073741824 ]; then
+    touch "$MARK" 2>/dev/null || true
+    exit 0
+fi
+
+if resize2fs "$DEV" >/dev/null 2>&1; then
+    touch "$MARK" 2>/dev/null || true
+fi
+exit 0
