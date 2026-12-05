@@ -1,12 +1,12 @@
 Package: caihong-gnome
-Version: 0.2.0
+Version: 0.2.1
 Architecture: all
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: gnome
 Priority: optional
 Depends: caihong-platform, gnome-shell, gnome-session, gdm3, nautilus,
- python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+ python3-gi, python3-cairo, gir1.2-gtk-4.0, gir1.2-adw-1
 Recommends: caihong-desktop-gnome
 Conflicts: caihong-kde
 Description: GNOME defaults for caihong
@@ -16,7 +16,9 @@ Description: GNOME defaults for caihong
  logind/the PMIC instead of stealing short presses.
  .
  Also ships caihong-control-center-adw (GTK4 + libadwaita), which is why
- python3-gi / gir1.2-gtk-4.0 / gir1.2-adw-1 are hard dependencies.
+ python3-gi / python3-cairo / gir1.2-gtk-4.0 / gir1.2-adw-1 are hard
+ dependencies. python3-cairo is required for the Gtk.DrawingArea draw
+ callback that renders the live sparklines on the overview page.
  .
  gnome-terminal is deliberately NOT a dependency: Ubuntu 26.04 ships
  gnome-console (kgx) as the default terminal, and pulling gnome-terminal
