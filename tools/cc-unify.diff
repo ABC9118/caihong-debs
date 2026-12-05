@@ -1,0 +1,173 @@
+--- a/packaging/caihong-gnome/tree/usr/local/bin/caihong-control-center-adw
++++ b/packaging/caihong-control-center/tree/usr/local/bin/caihong-control-center
+@@ -1,10 +1,13 @@
+ #!/usr/bin/env python3
+-"""Caihong 控制中心（GTK4 + libadwaita）
++"""Caihong 控制中心 v3 统一版（GTK4 + libadwaita）
+ 
+-与 PyQt6 版并存，独立图标「控制中心（新版）」。
++骨架取 GNOME/ADW 版，并入旧 Qt 版独有的两项：手电筒开关、全屏屏幕测试图。
++同一份代码两个入口：caihong-control-center（正式）/ caihong-control-center-adw（兼容旧名）。
++
++取代 caihong-tools-qt 里的 PyQt6 版与 caihong-gnome 里的旧 ADW 版，两个旧文件已从包里删掉。
+ 后端复用 /usr/local/bin/caihong-ctl 与 /usr/bin/caihong-boot，本文件不实现硬件写逻辑。
+ 
+-页面：概览 / 系统切换 / 性能 / 充电 / 显示 / 日志
++页面：概览 / 系统切换 / 性能 / 充电 / 显示 / 输入 / 测试 / 日志
+ 
+ 设计约束：
+ - 所有 sysfs 读都可能失败，一律返回 None，界面显示“—”而不是崩
+ - 写操作走 pkexec，异步，不阻 GUI 线程
+ - 概览每张卡带 90 点迷你折线，1 秒采样、2 秒重绘
+ - 充电状态以 battery/status 为准，不看 usb/online —— VOOC 走 charge pump，
+   usb/online 恒为 0，用它判断会把“正在快充”显示成“电池供电”
+ - 刷新率直接调 caihong-display-mode（同会话，不需要 pkexec）
+ """
+@@ -32,11 +35,16 @@
+ gi.require_version('Gdk', '4.0')
+ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+ 
+-APP_ID = 'io.github.abc9118.CaihongControlAdw'
++# 同一份代码两个入口名（见文件头），用不同 application_id，
++# 否则两个进程会被 GtkApplication 当成同一实例、后启动的直接退出。
++_BIN = os.path.basename(sys.argv[0] or 'caihong-control-center')
++APP_ID = ('io.github.abc9118.CaihongControlAdw' if _BIN.endswith('-adw')
++          else 'io.github.abc9118.CaihongControl')
+ CTL = '/usr/local/bin/caihong-ctl'
+ DISPMODE = '/usr/local/bin/caihong-display-mode'
+ BOOTCTL = '/usr/bin/caihong-boot'
+ PERF = '/usr/local/sbin/caihong-perf'
++FLASHLIGHT = '/usr/local/bin/caihong-flashlight-toggle'
+ 
+ BAT = '/sys/class/power_supply/qcom-battmgr-bat'
+ USB = '/sys/class/power_supply/qcom-battmgr-usb'
+@@ -1132,6 +1140,112 @@
+             self._syncing = False
+ 
+ 
++# ---------------------------------------------------------------- 测试页
++class ColorBarsWindow(Adw.Window):
++    """全屏测试图：点击换一张，Esc 退出。
++
++    用途是这个项目实际需要的：查坏点/色斑，以及判定 120Hz 下偶发的一条彩条
++    （纯色页最容易看出来，彩条页看色阶是否断开）。
++    """
++
++    PURE = ['#ffffff', '#000000', '#ff0000', '#00ff00', '#0000ff', '#808080']
++    BARS = ['#ffffff', '#ffff00', '#00ffff', '#00ff00',
++            '#ff00ff', '#ff0000', '#0000ff', '#000000']
++
++    @staticmethod
++    def _rgb(h):
++        h = h.lstrip('#')
++        return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
++
++    def __init__(self, parent):
++        super().__init__(transient_for=parent, modal=True)
++        self.set_decorated(False)
++        self.set_title('屏幕测试图（点击换图，Esc 退出）')
++        self.idx = 0
++        self.area = Gtk.DrawingArea()
++        self.area.set_draw_func(self._draw)
++        self.set_child(self.area)
++        self.set_default_size(2560, 1600)
++
++        click = Gtk.GestureClick()
++        click.connect('pressed', self._next)
++        self.area.add_controller(click)
++
++        key = Gtk.EventControllerKey()
++        key.connect('key-pressed', self._key)
++        self.add_controller(key)
++
++    def _next(self, *_a):
++        self.idx += 1
++        self.area.queue_draw()
++
++    def _key(self, _c, keyval, _code, _state):
++        if keyval == Gdk.KEY_Escape:
++            self.close()
++            return True
++        self.idx += 1
++        self.area.queue_draw()
++        return True
++
++    def _draw(self, _area, cr, w, h):
++        n = len(self.PURE)
++        i = self.idx % (n + 1)
++        if i < n:
++            cr.set_source_rgb(*self._rgb(self.PURE[i]))
++            cr.paint()
++            return
++        bw = w / float(len(self.BARS))
++        for k, c in enumerate(self.BARS):
++            cr.set_source_rgb(*self._rgb(c))
++            cr.rectangle(k * bw, 0, bw + 1, h)
++            cr.fill()
++
++
++class TestPage(Adw.PreferencesPage):
++    def __init__(self, toast):
++        super().__init__()
++        self.set_title('测试')
++        self.set_icon_name('applications-utilities-symbolic')
++        self.toast = toast
++        self._win = None
++
++        g1 = Adw.PreferencesGroup(
++            title='屏幕',
++            description='纯色 6 张 + 彩条 1 张，点击换图，Esc 退出；不给输入法/通知留余地，全屏铺满')
++        self.add(g1)
++        row = Adw.ActionRow(title='全屏测试图')
++        row.set_subtitle('查坏点、色斑，以及 120Hz 下偶发的一条彩条')
++        btn = Gtk.Button(label='打开')
++        btn.set_valign(Gtk.Align.CENTER)
++        btn.add_css_class('flat')
++        btn.connect('clicked', self._open_bars)
++        row.add_suffix(btn)
++        g1.add(row)
++
++        g2 = Adw.PreferencesGroup(title='手电筒')
++        self.add(g2)
++        self.torch = Adw.SwitchRow(title='手电筒', subtitle='走 caihong-flashlight-toggle，失败会自动翻回')
++        self.torch.connect('notify::active', self._on_torch)
++        g2.add(self.torch)
++
++    def _open_bars(self, *_a):
++        if self._win is None:
++            self._win = ColorBarsWindow(self.get_root())
++        self._win.present()
++        self._win.fullscreen()
++
++    def _on_torch(self, row, _param):
++        want = row.get_active()
++
++        def done(ok, text):
++            if not ok:
++                row.set_active(not want)
++                first = (text or '').strip().splitlines()
++                self.toast('手电筒切换失败' + ('：' + first[0] if first else ''))
++
++        ctl_async_root([FLASHLIGHT, 'toggle'], done)
++
++
+ # ---------------------------------------------------------------- 日志页
+ LOG_SCOPES = [
+     ('全部', ''),
+@@ -1405,6 +1519,7 @@
+             'charging': ChargingPage(toast),
+             'display': DisplayPage(toast),
+             'input': InputPage(toast),
++            'test': TestPage(toast),
+             'logs': LogsPage(toast),
+         }
+ 
+@@ -1423,7 +1538,7 @@
+         listbox.connect('row-selected', self._on_row)
+ 
+         order = ['overview', 'switch', 'performance', 'charging',
+-                 'display', 'input', 'logs']
++                 'display', 'input', 'test', 'logs']
+         self._rows = []
+         for key in order:
+             page = self.pages[key]

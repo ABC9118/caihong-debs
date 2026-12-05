@@ -1,0 +1,67 @@
+name: seed-cc
+
+# 一次性：把统一版控制中心脚本落进仓库。
+#
+# 为什么不直接提交两个 58 KB 的文件：走 API 传大文本不现实，改用一个 6 KB 的
+# 补丁在 CI 里重建，并用 sha256 把结果卡死——字节不一致就失败，不落库。
+# 重建完成、收验通过后，本 workflow 与 tools/cc-unify.diff 都可以删掉。
+
+on:
+  push:
+    branches: [main]
+    paths: ['tools/cc-unify.diff']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: seed-cc
+  cancel-in-progress: true
+
+jobs:
+  seed:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 重建脚本（sha256 卡死）
+        run: |
+          set -euo pipefail
+          BASE=6d3a6ed401d466ed73c6e32fa20f8cbae4241a08
+          SRC=packaging/caihong-gnome/tree/usr/local/bin/caihong-control-center-adw
+          git show "$BASE:$SRC" > /tmp/base.py
+          echo "base: $(wc -l < /tmp/base.py) 行 $(wc -c < /tmp/base.py) B"
+          patch -s /tmp/base.py -o /tmp/new.py < tools/cc-unify.diff
+          echo "new : $(wc -l < /tmp/new.py) 行 $(wc -c < /tmp/new.py) B"
+          sha=$(sha256sum /tmp/new.py | cut -d' ' -f1)
+          echo "sha256=$sha"
+          EXP=469b9c975a4394a2927ab939b2b80023b474272191179f866c0d011d7ea999ba
+          if [ "$sha" != "$EXP" ]; then
+            echo "::error::重建结果与预期不一致，补丁可能在传输中被改写"
+            exit 1
+          fi
+          python3 -m py_compile /tmp/new.py
+          echo "py_compile ok"
+          for p in \
+            packaging/caihong-control-center/tree/usr/local/bin/caihong-control-center \
+            packaging/caihong-control-center/tree/usr/local/bin/caihong-control-center-adw; do
+            mkdir -p "$(dirname "$p")"
+            install -m 0755 /tmp/new.py "$p"
+          done
+          ls -l packaging/caihong-control-center/tree/usr/local/bin/
+
+      - name: 提交
+        run: |
+          set -euo pipefail
+          git config user.name "caihong-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add packaging/caihong-control-center/tree/usr/local/bin
+          if git diff --cached --quiet; then
+            echo "无变化"
+            exit 0
+          fi
+          git commit -m "caihong-control-center: 落地统一版脚本（两份独立副本）"
+          git push
