@@ -1,0 +1,56 @@
+#!/bin/sh
+# ghdl —— 通过镜像下载 GitHub 上的文件
+#
+# 真机上直连 github.com / raw.githubusercontent.com 基本不通，
+# release 的大文件也拿不下来，所以把镜像写成一个固定入口，
+# 以后需要下什么东西直接 ghdl <github 链接>，不用再记一串代理域名。
+#
+# 用法：
+#   ghdl <github 链接> [输出文件名]
+#   ghdl ABC9118/caihong-debs/releases/download/apt-0.20261205.6/caihong-gnome_0.20261205.6_all.deb
+set -eu
+
+if [ $# -lt 1 ]; then
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+fi
+
+url="$1"
+case "$url" in
+    https://github.com/*|https://raw.githubusercontent.com/*|https://gist.githubusercontent.com/*) ;;
+    *://*) echo "只接受 github.com 的链接：$url" >&2; exit 2 ;;
+    *) url="https://github.com/$url" ;;
+esac
+
+if [ $# -ge 2 ]; then
+    out="$2"
+else
+    out="$(basename "$url")"
+fi
+
+# 按可用性排序，前一个不行就换下一个
+MIRRORS="https://gh-proxy.com https://ghfast.top https://ghfile.geekertao.top https://ghproxy.net"
+
+try_one() {
+    m="$1"
+    printf '→ %s\n' "$m" >&2
+    curl -fL \
+        --retry 2 --retry-delay 2 \
+        --connect-timeout 15 \
+        --speed-time 60 --speed-limit 4096 \
+        --progress-bar \
+        -o "$out.part" "$m/$url"
+}
+
+for m in $MIRRORS; do
+    if try_one "$m"; then
+        mv -f "$out.part" "$out"
+        printf 'OK  %s  (%s 字节)\n' "$out" "$(wc -c < "$out")"
+        exit 0
+    fi
+    rm -f "$out.part"
+    printf '  失败，换下一个\n' >&2
+done
+
+printf '所有镜像都不通。可能文件不存在，或者四个镜像同时挂了。\n' >&2
+exit 1
