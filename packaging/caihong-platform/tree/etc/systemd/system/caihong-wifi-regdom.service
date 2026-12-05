@@ -1,0 +1,17 @@
+[Unit]
+Description=Set Caihong Wi-Fi regulatory domain for 5GHz support
+DefaultDependencies=no
+After=systemd-modules-load.service systemd-udev-settle.service
+Before=NetworkManager.service wpa_supplicant.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 明确把国家码固定成 00：脚本内的默认值可能被调用方环境覆盖，
+# 而 KDE 与 GNOME 两条线必须行为一致。
+Environment=CAIHONG_WIFI_COUNTRY=00
+ExecStart=/usr/local/sbin/caihong-wifi-regdom --wait
+
+[Install]
+WantedBy=multi-user.target
