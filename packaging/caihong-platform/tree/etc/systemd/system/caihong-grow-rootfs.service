@@ -1,0 +1,13 @@
+[Unit]
+Description=Grow the Caihong root filesystem to fill its partition
+ConditionPathExists=!/var/lib/caihong-rootfs-grown
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=120
+ExecStart=/usr/local/sbin/caihong-grow-rootfs
+
+[Install]
+WantedBy=multi-user.target
