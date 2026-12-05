@@ -16,7 +16,10 @@ region='zh_CN.UTF-8'
 
 [org/gnome/desktop/input-sources]
 sources=[('xkb','cn')]
-xkb-options=[]
+# 空数组必须显式声明类型，写成 [] 会让 dconf update 报
+# "invalid value: []: unable to infer type" 并整体中止，
+# 导致 /etc/dconf/db/local 永远不生成、本文件全部失效。
+xkb-options=@as []
 
 # 虚拟键盘默认不自动弹。想要键盘就点顶栏那个键盘图标（caihong-osk 扩展），
 # 它走 Main.keyboard.open()，不受这个键限制。
