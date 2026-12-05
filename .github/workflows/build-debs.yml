@@ -84,18 +84,39 @@ jobs:
         run: |
           set -e
           mkdir -p dl dist
-          gh release download "$TAG" --repo "$IMAGE_REPO" \
-            --pattern 'caihong-ubuntu26-rootfs.ext4.sparse.img.zst.part-*' --dir dl
-          ls -lh dl
-          cat dl/*.part-* | zstd -dcq -T0 > rootfs.sparse.img
+          # 资产名在两条产线之间不一致：老镜像叫 caihong-ubuntu26-rootfs…，
+          # GNOME 产线叫 caihong-ubuntu26-gnome-rootfs…。所以不写死名字，列出来再挑。
+          gh release view "$TAG" --repo "$IMAGE_REPO" --json assets \
+            --jq '.assets[].name' > /tmp/assets.txt
+          echo "== release $TAG 资产 =="; cat /tmp/assets.txt
+          PARTS=$(grep -E 'rootfs.*\.img\.zst\.part-[0-9]+$' /tmp/assets.txt | sort || true)
+          SINGLE=$(grep -E 'rootfs.*\.img\.zst$' /tmp/assets.txt | sort || true)
+          if [ -n "$PARTS" ]; then
+            for p in $PARTS; do
+              gh release download "$TAG" --repo "$IMAGE_REPO" --pattern "$p" --dir dl
+            done
+            ls -1 dl/*.part-* | sort | xargs cat | zstd -dcq -T0 > rootfs.sparse.img
+          elif [ -n "$SINGLE" ]; then
+            gh release download "$TAG" --repo "$IMAGE_REPO" --pattern "$SINGLE" --dir dl
+            zstd -dcq -T0 "dl/$SINGLE" > rootfs.sparse.img
+          else
+            echo "::error::$TAG 里找不到 rootfs sparse 资产"; exit 1
+          fi
+          ls -lh rootfs.sparse.img
           rm -rf dl
           simg2img rootfs.sparse.img rootfs.raw
           rm -f rootfs.sparse.img
           du -h rootfs.raw
-          gh release download "$TAG" --repo "$IMAGE_REPO" \
-            --pattern 'caihong-boot-linux.img' --dir dist
-          test -s dist/caihong-boot-linux.img
-          ls -lh dist/caihong-boot-linux.img
+          # boot 镜像：GNOME 产线的 release 里没有，由 kernel-release.yml 后挂到同一 tag。
+          # 这里没有就不参与本次 deb 发布，不阻塞出包。
+          if grep -qx 'caihong-boot-linux.img' /tmp/assets.txt; then
+            gh release download "$TAG" --repo "$IMAGE_REPO" \
+              --pattern 'caihong-boot-linux.img' --dir dist
+            test -s dist/caihong-boot-linux.img
+            ls -lh dist/caihong-boot-linux.img
+          else
+            echo "::warning::$TAG 没有 caihong-boot-linux.img，本次 deb 不发 boot"
+          fi
 
       - name: 挂载
         run: |
@@ -210,14 +231,18 @@ jobs:
           # /usr/local/bin/caihong-slotctl 必须剔除，否则与 caihong-boot 同路径 dpkg 覆盖冲突。
           sudo rm -f staging/caihong-platform/usr/local/bin/caihong-slotctl
           sudo mkdir -p staging/caihong-kernel/usr/share/caihong
-          BOOT_SHA=$(sha256sum dist/caihong-boot-linux.img | cut -d' ' -f1)
           KREL=$(cat packaging/caihong-kernel/VERSION)
+          if [ -s dist/caihong-boot-linux.img ]; then
+            BOOT_SHA=$(sha256sum dist/caihong-boot-linux.img | cut -d' ' -f1)
+            BOOT_LINE="\"boot_img\": \"caihong-boot-linux.img\", \"boot_img_sha256\": \"$BOOT_SHA\","
+          else
+            BOOT_LINE="\"boot_img\": null,"
+          fi
           sudo tee staging/caihong-kernel/usr/share/caihong/kernel.json >/dev/null <<EOF
           {
             "release": "$KREL",
             "image_tag": "${{ inputs.image_tag }}",
-            "boot_img": "caihong-boot-linux.img",
-            "boot_img_sha256": "$BOOT_SHA",
+            $BOOT_LINE
             "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           }
           EOF
@@ -386,7 +411,10 @@ jobs:
         run: |
           set -e
           TAG="apt-$VERSION"
-          ASSETS=(dist/*.deb dist/caihong-boot-linux.img "caihong-apt-repo-$VERSION.tar.zst" SHA256SUMS.debs)
+          ASSETS=(dist/*.deb "caihong-apt-repo-$VERSION.tar.zst" SHA256SUMS.debs)
+          if [ -s dist/caihong-boot-linux.img ]; then
+            ASSETS+=(dist/caihong-boot-linux.img)
+          fi
           {
             echo "# caihong 设备包 $VERSION"
             echo
