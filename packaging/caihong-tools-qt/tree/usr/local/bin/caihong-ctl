@@ -278,8 +278,22 @@ case "$cmd" in
             ''|*[!0-9]*) die "用法: caihong-ctl limit <0-100>" ;;
         esac
         [ "$p" -ge 0 ] && [ "$p" -le 100 ] || die "范围 0-100"
-        [ -w "$B/charge_control_end_threshold" ] || die "该内核不支持设置充电上限"
-        echo "$p" > "$B/charge_control_end_threshold" || die "写入失败"
+        node="$B/charge_control_end_threshold"
+        [ -w "$node" ] || die "该内核不支持设置充电上限"
+        # 这个节点由 qcom_battmgr 转发给 ADSP：把阈值 clamp 到 55-100 后发
+        # BATTMGR_CHG_CTRL_LIMIT_EN(0x48)，成功与否由固件回复决定。实测固件只接受
+        # 100（等于取消上限），写 95/90/80 一律 EIO。写完必须回读，不能只看 echo 的 rc。
+        werr=$( { echo "$p" > "$node"; } 2>&1 ) || wrc=$?
+        cur=$(read_file "$node")
+        if [ "${wrc:-0}" -ne 0 ] || [ "$cur" != "$p" ]; then
+            if [ "$p" = 100 ] && [ "$cur" = 100 ]; then
+                : # 写 100 时 rc 偶尔非 0 但值已是 100，算成功
+            else
+                echo "→ 当前生效值: ${cur:-未知}%" >&2
+                [ -n "$werr" ] && echo "→ 内核返回: $werr" >&2
+                die "固件拒绝把充电上限设为 ${p}%：qcom_battmgr 会把阈值经 PMIC-GLINK 交给 ADSP，而这块板的 ADSP 只接受 100（=取消上限），其余值一律返回错误。这是固件能力限制，不是权限或参数格式问题；写 100 可以恢复满充。"
+            fi
+        fi
         s=$(read_file "$B/charge_control_start_threshold")
         if [ -n "$s" ] && [ "$s" -ge "$p" ]; then
             echo $(( p > 5 ? p - 5 : 0 )) > "$B/charge_control_start_threshold" 2>/dev/null
