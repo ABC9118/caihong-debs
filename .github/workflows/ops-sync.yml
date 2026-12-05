@@ -1,10 +1,11 @@
-# 把大文件从公开 URL 同步进 packaging/<pkg>/tree（GITHUB_TOKEN 推不了
+# 把大文件从公开 URL 同步入 packaging/<pkg>/tree（GITHUB_TOKEN 推不了
 # .github/workflows，所以 workflow 本体用 API 推，只让 runner 改 tree）。
 #
-# ops/sync.cmd 三行：
-#   1) caihong-control-center 的下载 URL
+# ops/sync.cmd 四行：
+#   1) caihong-control-center 的下载 URL（PyQt6 旧版，KDE 用）
 #   2) caihong-ctl 的下载 URL
 #   3) build-debs 要用的 image_tag（留空则不 dispatch）
+#   4) caihong-control-center-adw 的下载 URL（GTK4 + libadwaita 新版）
 name: ops-sync
 
 on:
@@ -53,16 +54,36 @@ jobs:
 
           ls -l packaging/caihong-tools-qt/tree/usr/local/bin/
 
+      - name: 同步 Adw 控制中心
+        run: |
+          set -euo pipefail
+          ADW_URL="$(sed -n '4p' ops/sync.cmd | tr -d '\r')"
+          if [ -z "$ADW_URL" ]; then
+            echo '第四行为空，跳过 Adw 同步'
+            exit 0
+          fi
+          mkdir -p packaging/caihong-gnome/tree/usr/local/bin
+          curl -fL --retry 3 --max-time 180 -o /tmp/adw "$ADW_URL"
+          wc -l /tmp/adw
+          wc -c /tmp/adw
+          grep -q 'Adw.ApplicationWindow' /tmp/adw
+          grep -q 'class Sparkline' /tmp/adw
+          grep -q 'system-switch-symbolic' /tmp/adw
+          grep -q 'caihong-boot' /tmp/adw
+          python3 -m py_compile /tmp/adw && echo 'py_compile adw ok'
+          install -m 755 /tmp/adw packaging/caihong-gnome/tree/usr/local/bin/caihong-control-center-adw
+          ls -l packaging/caihong-gnome/tree/usr/local/bin/
+
       - name: 提交
         run: |
           set -euo pipefail
           git config user.name "caihong-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add packaging/caihong-tools-qt/tree
+          git add packaging/caihong-tools-qt/tree packaging/caihong-gnome/tree
           if git diff --cached --quiet; then
             echo "无变化"
           else
-            git commit -m "tools-qt: tree 换上新控制中心（选择镜像 + stage）与 caihong-ctl"
+            git commit -m "tree: 替换控制中心 / ctl / Adw 控制中心"
             git pull --rebase --autostash
             git push
           fi
