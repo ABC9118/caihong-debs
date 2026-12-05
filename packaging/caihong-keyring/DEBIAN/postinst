@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+# apt 只认二进制 keyring；仓里放的是 ASCII armored，直接装会被 apt 忽略，
+# 报 “unsupported filetype” + NO_PUBKEY，整个 caihong 源被禁用。
+K=/usr/share/keyrings/caihong.gpg
+if [ -f "$K" ] && grep -qa "BEGIN PGP PUBLIC KEY BLOCK" "$K"; then
+    if command -v gpg >/dev/null 2>&1; then
+        if gpg --dearmor < "$K" > "$K.dearmor" 2>/dev/null; then
+            chmod 0644 "$K.dearmor"
+            mv "$K.dearmor" "$K"
+        else
+            rm -f "$K.dearmor"
+        fi
+    fi
+fi
+exit 0
