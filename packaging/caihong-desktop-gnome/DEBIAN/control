@@ -5,7 +5,7 @@ Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: metapackages
 Priority: optional
-Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-gnome, caihong-tools-qt, caihong-control-center
+Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-gnome, caihong-tools-qt, caihong-control-center, caihong-usbshare
 Recommends: gnome-shell-extension-appindicator, gnome-shell-extension-gesture-improvements, gnome-shell-extension-kimpanel, gnome-shell-extension-manager
 Description: caihong desktop metapackage (GNOME)
  Pulls in device support plus the GNOME desktop integration. This is the
@@ -16,6 +16,9 @@ Description: caihong desktop metapackage (GNOME)
  to set the charge limit, pick a power profile and switch refresh rate.
  caihong-tools-qt stays because it still ships caihong-ctl (the pkexec
  backend) and the charge/flashlight Qt panels.
+ .
+ caihong-usbshare ships the USB mass-storage switch; it is a dependency so
+ the GNOME image gets it without touching the install list in the workflow.
  .
  The GNOME Shell extensions are Recommends (not Depends) on purpose: a
  missing or renamed extension package must not block the whole metapackage

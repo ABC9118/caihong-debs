@@ -1,0 +1,152 @@
+#!/bin/sh
+# caihong-usbshare - 把共享镜像通过 USB mass storage 交给电脑
+#
+# 独占约束：镜像被电脑使用时，本机不能同时挂载它。两端同时写会直接写坏
+# exFAT，所以 on 先卸载，off 再挂回。
+set -eu
+
+CONF=/etc/caihong/usbshare.conf
+if [ -r "$CONF" ]; then
+    . "$CONF"
+fi
+
+: "${SIZE_GB:=16}"
+: "${IMG:=/var/lib/caihong/usbshare.img}"
+: "${MNT:=/mnt/caihong-share}"
+: "${RO:=0}"
+: "${OWNER_UID:=1000}"
+
+GADGET=/sys/kernel/config/usb_gadget/caihong
+UDC_DIR=/sys/class/udc
+CMD="${1:-status}"
+
+die() { echo "caihong-usbshare: $*" >&2; exit 1; }
+note() { echo "caihong-usbshare: $*"; }
+
+need_root() {
+    [ "$(id -u)" -eq 0 ] || die "需要 root：sudo caihong-usbshare $CMD"
+}
+
+ensure_image() {
+    if [ -f "$IMG" ]; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$IMG")"
+    note "首次使用，创建 ${SIZE_GB}G 稀疏镜像 $IMG"
+    truncate -s "${SIZE_GB}G" "$IMG" || die "创建镜像失败：$IMG"
+    mkfs.exfat -n CAIHONG "$IMG" >/dev/null || die "mkfs.exfat 失败（确认已装 exfatprogs）"
+}
+
+mount_back() {
+    mkdir -p "$MNT"
+    if mountpoint -q "$MNT"; then
+        return 0
+    fi
+    mount -o "loop,uid=$OWNER_UID,gid=$OWNER_UID,umask=022" "$IMG" "$MNT" || die "挂载失败；镜像可能因上次拔线损坏，试：fsck.exfat -y $IMG"
+}
+
+umount_local() {
+    if ! mountpoint -q "$MNT"; then
+        return 0
+    fi
+    if fuser -m "$MNT" >/dev/null 2>&1; then
+        echo "以下进程仍占用 $MNT，请先关闭：" >&2
+        fuser -vm "$MNT" >&2 || true
+        die "占用未清空，未切换"
+    fi
+    umount "$MNT" || die "卸载 $MNT 失败"
+}
+
+pick_udc() {
+    [ -d "$UDC_DIR" ] || die "没有 $UDC_DIR，内核未暴露 gadget 控制器"
+    for u in "$UDC_DIR"/*; do
+        if [ -e "$u" ]; then
+            echo "${u##*/}"
+            return 0
+        fi
+    done
+    die "USB 控制器当前不是 device 角色。试：echo device > /sys/class/usb_role/*/role"
+}
+
+gadget_up() {
+    [ -d /sys/kernel/config/usb_gadget ] || die "configfs 未挂载或内核无 gadget 支持"
+    if [ -s "$GADGET/UDC" ]; then
+        note "已经处于共享状态"
+        return 0
+    fi
+    mkdir -p "$GADGET/strings/0x409"
+    echo 0x0525 > "$GADGET/idVendor"
+    echo 0xa4a5 > "$GADGET/idProduct"
+    echo 0x0200 > "$GADGET/bcdUSB"
+    echo 0x0100 > "$GADGET/bcdDevice"
+    echo ABC9118 > "$GADGET/strings/0x409/serialnumber"
+    echo caihong > "$GADGET/strings/0x409/manufacturer"
+    echo "caihong usb share" > "$GADGET/strings/0x409/product"
+    mkdir -p "$GADGET/configs/c.1/strings/0x409"
+    echo "mass storage" > "$GADGET/configs/c.1/strings/0x409/configuration"
+    mkdir -p "$GADGET/functions/mass_storage.0"
+    echo 1 > "$GADGET/functions/mass_storage.0/lun.0/removable"
+    echo 0 > "$GADGET/functions/mass_storage.0/lun.0/cdrom"
+    echo "$RO" > "$GADGET/functions/mass_storage.0/lun.0/ro"
+    echo "$IMG" > "$GADGET/functions/mass_storage.0/lun.0/file"
+    ln -sf "$GADGET/functions/mass_storage.0" "$GADGET/configs/c.1/mass_storage.0"
+    udc=$(pick_udc) || exit 1
+    if ! echo "$udc" > "$GADGET/UDC" 2>/dev/null; then
+        die "绑定 UDC 失败（$udc），控制器可能被占用或已切到 host"
+    fi
+}
+
+gadget_down() {
+    if [ -d "$GADGET" ]; then
+        if [ -e "$GADGET/UDC" ]; then
+            echo "" > "$GADGET/UDC" 2>/dev/null || true
+        fi
+        rm -f "$GADGET/configs/c.1/mass_storage.0"
+        if [ -e "$GADGET/functions/mass_storage.0/lun.0/file" ]; then
+            echo "" > "$GADGET/functions/mass_storage.0/lun.0/file" 2>/dev/null || true
+        fi
+        rmdir "$GADGET/functions/mass_storage.0" 2>/dev/null || true
+        rmdir "$GADGET/configs/c.1/strings/0x409" 2>/dev/null || true
+        rmdir "$GADGET/configs/c.1" 2>/dev/null || true
+        rmdir "$GADGET/strings/0x409" 2>/dev/null || true
+        rmdir "$GADGET" 2>/dev/null || true
+    fi
+}
+
+show_status() {
+    if [ -s "$GADGET/UDC" ]; then
+        echo "已交给电脑：$IMG（RO=$RO），电脑上应出现 CAIHONG 盘"
+    elif mountpoint -q "$MNT"; then
+        echo "本机使用中：$MNT <- $IMG"
+    else
+        echo "未挂载：$IMG"
+    fi
+}
+
+case "$CMD" in
+    on)
+        need_root
+        ensure_image
+        umount_local
+        gadget_up
+        echo "已共享。电脑端用完请先安全弹出，再执行 caihong-usbshare off"
+        ;;
+    off)
+        need_root
+        gadget_down
+        mount_back
+        echo "已收回，重新挂到 $MNT"
+        ;;
+    mount)
+        need_root
+        ensure_image
+        mount_back
+        ;;
+    status)
+        show_status
+        ;;
+    *)
+        echo "用法：caihong-usbshare {on|off|status|mount}" >&2
+        exit 1
+        ;;
+esac
