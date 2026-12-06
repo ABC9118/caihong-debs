@@ -1,0 +1,12 @@
+[Unit]
+Description=caihong USB share image (loop mount)
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/caihong-usbshare mount
+
+[Install]
+WantedBy=multi-user.target

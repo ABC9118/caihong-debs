@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+case "$1" in
+configure)
+    mkdir -p /var/lib/caihong/usbshare /mnt/caihong-share
+    # tree 里的可执行位过 git 会丢（存储层只留 644），这里补回来
+    chmod 0755 /usr/local/bin/caihong-usbshare 2>/dev/null || true
+    systemctl daemon-reload || true
+    systemctl enable caihong-usbshare-mount.service >/dev/null 2>&1 || true
+    ;;
+esac
+exit 0

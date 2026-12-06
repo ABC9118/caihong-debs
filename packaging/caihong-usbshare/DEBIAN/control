@@ -1,0 +1,17 @@
+Package: caihong-usbshare
+Version: 0.1.0
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: admin
+Priority: optional
+Depends: exfatprogs, util-linux, psmisc
+Description: expose a shared exFAT image to a PC over USB mass storage
+ Turns a sparse exFAT image into a USB mass-storage LUN through configfs,
+ so a Windows or macOS host sees it as a removable disk named CAIHONG.
+ .
+ The image stays loop-mounted at /mnt/caihong-share while the tablet uses
+ it, and is detached before being handed to the host. Mass storage is
+ exclusive: writing from both sides at once corrupts the filesystem.
+ .
+ caihong-usbshare on / off / status controls the switch.
