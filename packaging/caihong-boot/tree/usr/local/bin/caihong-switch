@@ -1,0 +1,45 @@
+#!/bin/sh
+# caihong-switch —— Linux → Android 切换入口（boot 槽互换，只动 A 槽）
+#
+# 实现搬到 /usr/bin/caihong-boot（caihong-boot 包）：
+#   切回 Android = 把 /bootstore/boot_android.img 写回 boot_a、
+#                  /bootstore/dtbo_android.img 写回 dtbo_a，然后重启。
+# 不再写 GPT attribute，也不再调 qbootctl -s（SM8650 上那条路会走
+# gpt_utils_set_xbl_boot_partition() -> set_boot_lun()，把 UFS boot LUN 指错，
+# 设备直接落 fastboot，只能 9008 救）。
+#
+# 用法（与老脚本兼容）：
+#   caihong-switch status
+#   caihong-switch to-android [--no-reboot]
+#   caihong-switch to-linux   [--no-reboot]
+set -eu
+
+BOOTCTL="${BOOTCTL:-/usr/bin/caihong-boot}"
+[ -x "$BOOTCTL" ] || {
+    echo "caihong-switch: 缺少 $BOOTCTL（由 caihong-boot 包提供）" >&2
+    exit 1
+}
+
+case "${1:-status}" in
+    status)
+        exec "$BOOTCTL" status
+        ;;
+    to-android)
+        shift
+        if [ $# -gt 0 ]; then exec "$BOOTCTL" to-android "$@"; else exec "$BOOTCTL" to-android; fi
+        ;;
+    to-linux)
+        shift
+        if [ $# -gt 0 ]; then exec "$BOOTCTL" to-linux "$@"; else exec "$BOOTCTL" to-linux; fi
+        ;;
+    mark-ok)
+        echo "已不需要 mark-ok：boot 槽互换不写 slot 标记"
+        ;;
+    -h|--help|help)
+        sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        echo "caihong-switch: 不认识的子命令：$1（status / to-android / to-linux）" >&2
+        exit 1
+        ;;
+esac

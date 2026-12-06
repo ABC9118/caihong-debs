@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=切换到 Android
+Name[en]=Switch to Android
+Name[zh_CN]=切换到 Android
+Comment=把 boot_a / dtbo_a 还原成 Android 备份并重启进入 ColorOS
+Comment[en]=Restore boot_a / dtbo_a from the saved Android images and reboot into ColorOS
+Exec=pkexec /usr/local/bin/caihong-switch to-android
+Icon=system-reboot
+Terminal=false
+Categories=System;
+Keywords=switch;android;reboot;slot;切换;重启;双系统;
