@@ -6,6 +6,10 @@ configure)
     # KDE 代价：全局禁挂起（平板上合盖/休眠会花屏）。GNOME 包不会带这条。
     systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
     systemctl --system daemon-reload || true
+    # 应用菜单里的「切换到 Android」立刻可见，不用等注销
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+    fi
     ;;
 esac
 exit 0

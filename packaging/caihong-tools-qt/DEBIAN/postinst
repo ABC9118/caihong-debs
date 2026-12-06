@@ -11,26 +11,14 @@ chmod_tools() {
     done
 }
 
-# 上游 KDE 线留下的「切换到 Android」桌面项：Exec 指向根本不存在的
-# /usr/local/bin/caihong-switch，真正的入口是控制中心「系统」页的 caihong-boot to-android。
-# 这里装完立刻删掉（含已经拷到用户桌面的那份），不再指望 tmpfiles 开机清理——
-# 那样在重启前桌面项还活着，而且 dpkg -V 每次都会报 missing。
-drop_legacy_android_entry() {
-    rm -f /usr/share/applications/caihong-switch-to-android.desktop
-    rm -f /etc/xdg/autostart/caihong-switch-to-android.desktop
-    for d in /home/*/Desktop /root/Desktop; do
-        [ -d "$d" ] || continue
-        rm -f "$d/caihong-switch-to-android.desktop"
-    done
-    if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database /usr/share/applications 2>/dev/null || true
-    fi
-}
+# 「切换到 Android」桌面项：自 apt-0.20261206.3 起由 caihong-kde 包正式提供，
+# caihong-switch 入口由 caihong-boot 包提供（Exec=pkexec /usr/local/bin/caihong-switch），
+# 不再是上游遗留的坏链接。此前这里会无条件 rm -f 掉它，导致
+# build_rootfs.sh 的 [6/10] 段 cp 必失败（#45/#46 的真正原因），故删除该清理逻辑。
 
 case "$1" in
 configure)
     chmod_tools
-    drop_legacy_android_entry
     ;;
 abort-upgrade|abort-remove|abort-deconfigure)
     ;;
