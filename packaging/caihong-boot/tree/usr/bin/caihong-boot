@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """caihong-boot —— Android / Ubuntu 切换入口（v2 = kShimC 外置启动）。
 
-两种布局自动识别：
+三种布局，必须先分清再动手：
 
-  v2（当前）：ARMADA_BOOT 分区存在且 kshim/state.env 可读。
-      “切换” = 改 state.env 的 default_target，再由开机菜单接管。
-      **boot_a / dtbo_a 一个字节都不动**。boot_a 里是 kShimC 打过补丁的
-      Android 内核，dtbo_a 是原厂。动它们就等于把开机菜单丢掉。
+  v2     ARMADA_BOOT 存在，且 kshim/state.env 可读。
+         “切换” = 改 state.env 的 default_target，再由开机菜单接管。
+         **boot_a / dtbo_a 一个字节都不动**。
 
-  v1（旧）：没有 ARMADA_BOOT。老行为：进 Android = 把 /bootstore 的
-      Android boot/dtbo 写回 boot_a/dtbo_a；进 Linux = Linux boot 写进
-      boot_a 并把 dtbo_a 清零。
+  broken ARMADA_BOOT 存在，但读不到 kshim/state.env（05 产线的镜像还没刷）。
+         此时**拒绝任何写操作**。绝不能回落到 v1 去写 boot_a——
+         那会把 kShimC 镜像覆盖掉，等于丢菜单。
+
+  v1     根本没有 ARMADA_BOOT。老行为保留：进 Android = 把 /bootstore 的
+         Android boot/dtbo 写回 boot_a/dtbo_a；进 Linux = Linux boot 写进
+         boot_a 并把 dtbo_a 清零。
 
 为什么不用槽属性：SM8650 上 qbootctl -s 会走
   gpt_utils_set_xbl_boot_partition() -> set_boot_lun()，把 bBootLunEn 指错，
-  设备直接落 fastboot，只能 9008。这条结论见 docs/WHY-NO-SLOT.md。
+  设备直接落 fastboot，只能 9008。
 
 镜像位置（Android 侧 CaihongSwitcher 生成，用户拷到 Linux 的 /bootstore/）：
   /bootstore/boot_android.img    原厂 boot_a（v2 下仅作救援副本）
@@ -228,7 +231,7 @@ def kshim_part():
 
 
 def kshim_values():
-    """读 state.env 的默认项/延迟；不是 v2 布局就返回 None。"""
+    """读 state.env 的默认项/延迟；读不到（不是 v2 布局）返回 None。"""
     if not os.path.exists(KSHIM_HELPER):
         return None
     r = run([sys.executable, KSHIM_HELPER, "status", "--short"],
@@ -242,6 +245,23 @@ def kshim_values():
             k, v = token.split("=", 1)
             vals[k] = v
     return vals
+
+
+def layout():
+    """v2 / broken / v1。broken 指的是分区在但 state.env 没建好——这种时候
+    绝不能回落到 v1 去写 boot_a，那会把 kShimC 镜像冲掉。"""
+    if not kshim_part():
+        return "v1"
+    return "v2" if kshim_values() is not None else "broken"
+
+
+def require_v2_or_v1():
+    lay = layout()
+    if lay == "broken":
+        die("ARMADA_BOOT 已存在，但读不到 kshim/state.env——05 产线的 "
+            "ARMADA_BOOT.img 还没刷？此时不允许回落到 v1 去写 boot_a，"
+            "那会把开机菜单覆盖掉。先把镜像刷进去再切换。")
+    return lay
 
 
 def delay_text(value):
@@ -277,10 +297,11 @@ def cmd_switch_v2(target, a):
 
 
 def cmd_to_android(a):
-    if kshim_part() and kshim_values() is not None:
+    lay = require_v2_or_v1()
+    if lay == "v2":
         return cmd_switch_v2("android", a)
 
-    # ---- v1 回落：真写 boot_a / dtbo_a
+    # ---- v1：真写 boot_a / dtbo_a
     st = load_state()
     if st.get("step") != "idle":
         die(f"上一个切换未结算（{st.get('step')}），先 caihong-boot resume 或 rollback")
@@ -310,10 +331,11 @@ def cmd_to_android(a):
 
 
 def cmd_to_linux(a):
-    if kshim_part() and kshim_values() is not None:
+    lay = require_v2_or_v1()
+    if lay == "v2":
         return cmd_switch_v2("linux", a)
 
-    # ---- v1 回落：Linux boot 写进 boot_a、dtbo_a 清零
+    # ---- v1：Linux boot 写进 boot_a、dtbo_a 清零
     st = load_state()
     if st.get("step") != "idle":
         die(f"上一个切换未结算（{st.get('step')}），先 caihong-boot resume 或 rollback")
@@ -379,7 +401,8 @@ def cmd_to_stock(a):
 
 
 def cmd_status(a):
-    vals = kshim_values()
+    lay = layout()
+    vals = kshim_values() if lay == "v2" else None
     have_android = os.path.exists(ANDROID_BOOT)
     have_dtbo = os.path.exists(ANDROID_DTBO)
     backups = "ok" if (have_android and have_dtbo) else "missing"
@@ -389,13 +412,17 @@ def cmd_status(a):
             name = {"android": "Android", "linux": "Linux"}.get(
                 vals.get("default"), "菜单清单")
             print(f"v2 默认 {name} · 倒计时 {delay_text(vals.get('delay'))} · 备份 {backups}")
+        elif lay == "broken":
+            print(f"ARMADA_BOOT 就绪但缺 state.env · 先刷 05 镜像 · 备份 {backups}")
         else:
             role = role_of_boot_a() if part_or_none("boot_a") else "missing"
             print(f"v1 boot_a={role} · 备份 {backups}")
         return 0
 
     st = load_state()
-    print(f"布局        : {'v2（kShimC 外置启动）' if vals is not None else 'v1（boot_a 槽互换）'}")
+    label = {"v2": "v2（kShimC 外置启动）", "broken": "v2 未就绪（缺 state.env）",
+             "v1": "v1（boot_a 槽互换）"}[lay]
+    print(f"布局        : {label}")
     kp = kshim_part()
     print(f"ARMADA_BOOT : {kp or '（不存在）'}")
     if vals is not None:
@@ -405,7 +432,8 @@ def cmd_status(a):
     ba = part_or_none("boot_a")
     if ba:
         role = role_of_boot_a()
-        note = "（v2 下 kShimC 补丁镜像会显示 unknown，属正常）" if vals is not None and role == "unknown" else ""
+        note = "（v2 下 kShimC 补丁镜像显示 unknown 属正常）" \
+            if lay == "v2" and role == "unknown" else ""
         print(f"boot_a 内容 : {role}{note}（{part_size(ba)} B）")
     else:
         print("boot_a 内容 : 分区不存在")
@@ -418,7 +446,7 @@ def cmd_status(a):
 
 
 def cmd_resume(_a):
-    if kshim_part() and kshim_values() is not None:
+    if layout() == "v2":
         print("v2 不需要结算：state.env 是 8 KiB 块写 + CRC，半途断电的槽会被 CRC "
               "校验拒绕，菜单自动回退到另一个槽。")
         return 0
@@ -439,7 +467,7 @@ def cmd_resume(_a):
 
 
 def cmd_rollback(_a):
-    if kshim_part() and kshim_values() is not None:
+    if layout() == "v2":
         print("v2 没有“切换前的 boot_a”可回滚：切换只改 state.env，boot_a 一直是 "
               "kShimC 镜像。要把分区彻底恢复成原厂，用 caihong-boot to-stock 预检。",
               file=sys.stderr)
@@ -462,12 +490,11 @@ def cmd_rollback(_a):
 
 
 def cmd_verify(_a):
-    if kshim_part() and kshim_values() is not None:
+    if layout() == "v2":
         if not os.path.exists(KSHIM_HELPER):
             die(f"缺少 {KSHIM_HELPER}")
         r = run([sys.executable, KSHIM_HELPER, "verify"], check=False, capture=True)
-        out = ((r.stdout or "") + (r.stderr or "")).strip()
-        print(out)
+        print(((r.stdout or "") + (r.stderr or "")).strip())
         return r.returncode
 
     st = load_state()
