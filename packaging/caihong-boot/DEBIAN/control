@@ -1,21 +1,25 @@
 Package: caihong-boot
-Version: 0.1.1
+Version: 0.2.0
 Architecture: arm64
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
 Section: admin
 Priority: optional
 Depends: caihong-platform, python3
-Description: boot-slot swap between Android and Ubuntu on caihong
- Swaps the *content* of boot_a / dtbo_a only. On caihong (SM8650) the
- slot attribute path is unusable: qbootctl -s goes through
+Description: switch the Android/Linux boot default on caihong (kShimC v2)
+ 0.2.0 switches from "swap boot_a" to "edit the boot menu default":
+ switching now writes default_target into kshim/state.env on ARMADA_BOOT
+ and lets the kShimC menu take over. boot_a / dtbo_a are never touched,
+ because boot_a holds the patched (kShimC-carrying) Android kernel and
+ dtbo_a stays stock.
+ .
+ When ARMADA_BOOT is absent the package keeps the 0.1.x behaviour
+ (write boot_a / dtbo_a contents) so unpartitioned devices still work.
+ .
+ to-stock restores the stock boot_a by default as a dry run; only
+ --yes writes, and that form is deliberately not in sudoers.
+ .
+ Why not the slot attribute: on caihong (SM8650) qbootctl -s goes through
  gpt_utils_set_xbl_boot_partition() -> set_boot_lun(), which points
  bBootLunEn at the wrong LUN and drops the device into fastboot (9008
- recovery only). So going back to Android means writing the saved
- Android boot_a / dtbo_a images back, not flipping a slot bit.
- .
- Keeps an idempotent state file so a power loss mid-write can be told
- apart from a completed switch (caihong-boot resume / rollback).
- .
- 0.1.1: locate partitions through /dev/disk/by-partlabel first (Ubuntu
- udev), then the Android by-name dirs, then lsblk by PARTLABEL.
+ recovery only).
