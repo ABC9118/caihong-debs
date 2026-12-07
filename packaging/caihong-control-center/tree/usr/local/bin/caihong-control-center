@@ -703,10 +703,10 @@ class SwitchPage(Adw.PreferencesPage):
         self._n = 0
 
         g1 = Adw.PreferencesGroup(
-            title='当前启动槽',
-            description='切换只改 boot_a / dtbo_a 的内容，不动分区表')
+            title='当前启动状态',
+            description='切换只改开机菜单的默认项，不动 boot_a / dtbo_a')
         self.add(g1)
-        self.state = Adw.ActionRow(title='boot_a')
+        self.state = Adw.ActionRow(title='当前状态')
         self.state.set_subtitle('读取中…')
         g1.add(self.state)
 
@@ -714,7 +714,7 @@ class SwitchPage(Adw.PreferencesPage):
         self.add(g2)
 
         row_a = Adw.ActionRow(title='切换到 Android',
-                              subtitle='写入 Android 的 boot 与 dtbo，然后重启')
+                              subtitle='把开机菜单默认项设为 Android，然后重启')
         btn_a = Gtk.Button(label='重启进入')
         btn_a.add_css_class('destructive-action')
         btn_a.set_valign(Gtk.Align.CENTER)
@@ -723,7 +723,7 @@ class SwitchPage(Adw.PreferencesPage):
         g2.add(row_a)
 
         row_l = Adw.ActionRow(title='切回 Linux',
-                              subtitle='重新写入 Linux boot 并清空 dtbo_a，然后重启')
+                              subtitle='把开机菜单默认项设为 Linux，然后重启')
         btn_l = Gtk.Button(label='重启进入')
         btn_l.set_valign(Gtk.Align.CENTER)
         btn_l.connect('clicked', self._to_linux)
@@ -732,28 +732,28 @@ class SwitchPage(Adw.PreferencesPage):
 
         g2b = Adw.PreferencesGroup(
             title='诊断与回退',
-            description='只读比对与本地回退，都不会重启设备')
+            description='只读校验与救援预检，都不会重启设备')
         self.add(g2b)
 
-        row_v = Adw.ActionRow(title='校验当前槽',
-                              subtitle='比对 boot_a 与 /bootstore 里记录的 sha256')
+        row_v = Adw.ActionRow(title='校验 state.env',
+                              subtitle='校验 state.env 两槽 CRC（v2）或比对 boot_a sha256（v1）')
         btn_v = Gtk.Button(label='校验')
         btn_v.set_valign(Gtk.Align.CENTER)
         btn_v.connect('clicked', self._verify)
         row_v.add_suffix(btn_v)
         g2b.add(row_v)
 
-        row_rb = Adw.ActionRow(title='回滚到切换前',
-                               subtitle='把 boot_a 换回上次切换前的内容，下次开机生效')
-        btn_rb = Gtk.Button(label='回滚')
+        row_rb = Adw.ActionRow(title='恢复原厂 boot（救援）',
+                               subtitle='预检能不能用 /bootstore 的原厂镜像还原 boot_a；真正写入要手动执行')
+        btn_rb = Gtk.Button(label='预检')
         btn_rb.set_valign(Gtk.Align.CENTER)
         btn_rb.connect('clicked', self._rollback)
         row_rb.add_suffix(btn_rb)
         g2b.add(row_rb)
 
         g3 = Adw.PreferencesGroup(
-            title='Android 备份',
-            description='没有这两个备份就回不去 Android。文件会移到 /bootstore')
+            title='原厂镜像（救援副本）',
+            description='kShimC 出问题时用它恢复原厂 boot_a。文件会移到 /bootstore')
         self.add(g3)
         for kind, title in (('boot', 'boot 镜像'), ('dtbo', 'dtbo 镜像')):
             row = Adw.ActionRow(title=title)
@@ -821,8 +821,8 @@ class SwitchPage(Adw.PreferencesPage):
     def _to_android(self, _btn):
         self.confirm(
             '切换到 Android？',
-            '会把 /bootstore 里的 Android boot 与 dtbo 写回分区，然后立即重启。'
-            '写入过程中断电可能让设备进不了系统。',
+            '会把开机菜单默认项设为 Android，然后立即重启。'
+            'boot_a / dtbo_a 不会被写。',
             '重启进入 Android',
             lambda: ctl_async_root([BOOTCTL, 'to-android'],
                                    lambda ok, t: self.toast(
@@ -832,7 +832,7 @@ class SwitchPage(Adw.PreferencesPage):
     def _to_linux(self, _btn):
         self.confirm(
             '切回 Linux？',
-            '会重新写入 Linux boot 并清空 dtbo_a，然后立即重启。',
+            '会把开机菜单默认项设为 Linux，然后立即重启。boot_a / dtbo_a 不会被写。',
             '重启进入 Linux',
             lambda: ctl_async_root([BOOTCTL, 'to-linux'],
                                    lambda ok, t: self.toast(
@@ -848,13 +848,22 @@ class SwitchPage(Adw.PreferencesPage):
 
     def _rollback(self, _btn):
         self.confirm(
-            '回滚到切换前？',
-            '会把 boot_a 换回上次切换前的内容。不重启，下次开机生效。',
-            '回滚',
-            lambda: ctl_async_root([BOOTCTL, 'rollback'],
-                                   lambda ok, t: self.toast(
-                                       '已回滚，下次开机生效' if ok
-                                       else f'回滚失败: {t.strip()[:160]}')))
+            '恢复原厂 boot？',
+            '会预检能不能用 /bootstore 的原厂镜像还原 boot_a。只读，不写分区。',
+            '预检',
+            self._rescue_check)
+
+    def _rescue_check(self):
+        try:
+            r = subprocess.run([BOOTCTL, 'to-stock'], capture_output=True,
+                               text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.toast(f'预检失败：{exc}')
+            return
+        out = ((r.stdout or '') + (r.stderr or '')).strip()
+        first = (out.splitlines() or ['已预检'])[0][:160]
+        self.toast(('预检通过：' + first) if r.returncode == 0
+                   else f'预检失败：{first}')
 
     def tick(self):
         self._n += 1
