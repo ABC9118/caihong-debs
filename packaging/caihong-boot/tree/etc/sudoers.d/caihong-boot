@@ -1,9 +1,13 @@
 # 桌面按钮免密切槽：只放行 caihong-boot 的这几个子命令，不给整条 sudo
+# to-stock 默认只预检（不写分区），所以免密是安全的；真正恢复要加 --yes，
+# 那一条故意不放行，必须交互式 sudo 输密码。
 %sudo ALL=(root) NOPASSWD: /usr/bin/caihong-boot status, \
     /usr/bin/caihong-boot status --short, \
     /usr/bin/caihong-boot to-android, \
     /usr/bin/caihong-boot to-android --no-reboot, \
     /usr/bin/caihong-boot to-linux, \
+    /usr/bin/caihong-boot to-linux --no-reboot, \
+    /usr/bin/caihong-boot to-stock, \
     /usr/bin/caihong-boot resume, \
     /usr/bin/caihong-boot rollback, \
     /usr/bin/caihong-boot verify
