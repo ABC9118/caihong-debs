@@ -15,6 +15,10 @@
          Android boot/dtbo 写回 boot_a/dtbo_a；进 Linux = Linux boot 写进
          boot_a 并把 dtbo_a 清零。
 
+为什么要只读回退：控制中心每 5 个 tick 刷一次 status --short，而它是非 root 跑的。
+  非 root 挂不上 ARMADA_BOOT，所以如果 ARMADA_BOOT 已挂在 /boot（fstab 里就有），
+  就直接把 /boot/kshim/state.env 读出来用，不弹授权也不报「缺镜像」。
+
 为什么不用槽属性：SM8650 上 qbootctl -s 会走
   gpt_utils_set_xbl_boot_partition() -> set_boot_lun()，把 bBootLunEn 指错，
   设备直接落 fastboot，只能 9008。
@@ -27,6 +31,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -44,6 +49,7 @@ LINUX_BOOT_FALLBACK = "/var/lib/caihong/boot/caihong-boot-linux.img"
 
 KSHIM_LABEL = "ARMADA_BOOT"
 KSHIM_HELPER = "/usr/lib/caihong/kshim_state.py"
+KSHIM_BOOT_ENV = "/boot/kshim/state.env"
 KSHIM_DEFAULT_DELAY = 5
 
 # 分区定位：Ubuntu 的 udev 只建 /dev/disk/by-partlabel/，
@@ -230,8 +236,8 @@ def kshim_part():
     return part_or_none(KSHIM_LABEL)
 
 
-def kshim_values():
-    """读 state.env 的默认项/延迟；读不到（不是 v2 布局）返回 None。"""
+def _kshim_values_helper():
+    """让 helper 读（需要 root：没挂载时会自己临时挂 ARMADA_BOOT）。"""
     if not os.path.exists(KSHIM_HELPER):
         return None
     r = run([sys.executable, KSHIM_HELPER, "status", "--short"],
@@ -247,8 +253,54 @@ def kshim_values():
     return vals
 
 
+def kshim_values_readonly():
+    """非 root 回退：ARMADA_BOOT 已挂在 /boot 时直接读文件。
+    只取 seq 最大的槽的字段，不做 CRC（CRC 留给 verify）。"""
+    try:
+        with open(KSHIM_BOOT_ENV, "rb") as f:
+            blob = f.read(8192 + 1)
+    except OSError:
+        return None
+    if len(blob) != 8192:
+        return None
+
+    best_seq, best = -1, None
+    for i in (0, 1):
+        text = blob[i * 4096:(i + 1) * 4096].decode("ascii", "replace")
+        m = re.search(r"(?m)^seq=(\d+)$", text)
+        if not m:
+            continue
+        seq = int(m.group(1))
+        if seq <= best_seq:
+            continue
+        vals = {}
+        for line in text.splitlines():
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if k and k != "crc32":
+                vals[k] = v.strip()
+        best_seq, best = seq, vals
+    if best is None:
+        return None
+    return {
+        "default": best.get("default_target", "manifest"),
+        "delay": best.get("boot_delay_s", "auto"),
+        "seq": str(best_seq),
+    }
+
+
+def kshim_values():
+    """先问 helper（权威，含 CRC），非 root 时退回直读 /boot。"""
+    vals = _kshim_values_helper()
+    if vals is not None:
+        return vals
+    return kshim_values_readonly()
+
+
 def layout():
-    """v2 / broken / v1。broken 指的是分区在但 state.env 没建好——这种时候
+    """v2 / broken / v1。broken 指的是分区在但 state.env 读不到——这种时候
     绝不能回落到 v1 去写 boot_a，那会把 kShimC 镜像冲掉。"""
     if not kshim_part():
         return "v1"
@@ -413,14 +465,15 @@ def cmd_status(a):
                 vals.get("default"), "菜单清单")
             print(f"v2 默认 {name} · 倒计时 {delay_text(vals.get('delay'))} · 备份 {backups}")
         elif lay == "broken":
-            print(f"ARMADA_BOOT 就绪但缺 state.env · 先刷 05 镜像 · 备份 {backups}")
+            print(f"ARMADA_BOOT 已就绪，但读不到 state.env"
+                  f"（要 root，或 05 镜像还没刷）· 备份 {backups}")
         else:
             role = role_of_boot_a() if part_or_none("boot_a") else "missing"
             print(f"v1 boot_a={role} · 备份 {backups}")
         return 0
 
     st = load_state()
-    label = {"v2": "v2（kShimC 外置启动）", "broken": "v2 未就绪（缺 state.env）",
+    label = {"v2": "v2（kShimC 外置启动）", "broken": "v2 未就绪（读不到 state.env）",
              "v1": "v1（boot_a 槽互换）"}[lay]
     print(f"布局        : {label}")
     kp = kshim_part()
