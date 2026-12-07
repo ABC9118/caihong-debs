@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""caihong-boot —— Android / Ubuntu 切换（boot 槽互换，只动 A 槽）。
+"""caihong-boot —— Android / Ubuntu 切换入口（v2 = kShimC 外置启动）。
 
-设计（与 Android 侧 CaihongSwitcher 完全一致）：
-  * 只写 boot_a / dtbo_a 的内容，绝不改 GPT attribute，绝不碰 UFS boot LUN。
-    （SM8650 上 qbootctl -s 会走 gpt_utils_set_xbl_boot_partition() -> set_boot_lun()，
-      把 bBootLunEn 指错，设备直接落 fastboot，只能 9008。）
-  * 进 Android = 把 /bootstore/boot_android.img 写回 boot_a，
-              再把 /bootstore/dtbo_android.img 写回 dtbo_a。
-  * 进 Linux   = 把 Linux boot 写进 boot_a，并把 dtbo_a 整块清零。
-  * 动手之前先把当前 boot_a 备份到 state 目录并记 sha；state.json 先落盘再动手，
-    断电后 `caihong-boot resume` 能认出「切到一半」。
+两种布局自动识别：
+
+  v2（当前）：ARMADA_BOOT 分区存在且 kshim/state.env 可读。
+      “切换” = 改 state.env 的 default_target，再由开机菜单接管。
+      **boot_a / dtbo_a 一个字节都不动**。boot_a 里是 kShimC 打过补丁的
+      Android 内核，dtbo_a 是原厂。动它们就等于把开机菜单丢掉。
+
+  v1（旧）：没有 ARMADA_BOOT。老行为：进 Android = 把 /bootstore 的
+      Android boot/dtbo 写回 boot_a/dtbo_a；进 Linux = Linux boot 写进
+      boot_a 并把 dtbo_a 清零。
+
+为什么不用槽属性：SM8650 上 qbootctl -s 会走
+  gpt_utils_set_xbl_boot_partition() -> set_boot_lun()，把 bBootLunEn 指错，
+  设备直接落 fastboot，只能 9008。这条结论见 docs/WHY-NO-SLOT.md。
 
 镜像位置（Android 侧 CaihongSwitcher 生成，用户拷到 Linux 的 /bootstore/）：
-  /bootstore/boot_android.img    Android boot_a 备份
-  /bootstore/dtbo_android.img    Android dtbo_a 备份
-  /bootstore/boot_linux.img      Linux boot（可选，用于刷回 Linux）
+  /bootstore/boot_android.img    原厂 boot_a（v2 下仅作救援副本）
+  /bootstore/dtbo_android.img    原厂 dtbo_a（v2 下基本用不到）
 """
 import argparse
 import hashlib
@@ -35,15 +39,19 @@ ANDROID_DTBO = os.path.join(BOOTSTORE, "dtbo_android.img")
 LINUX_BOOT = os.path.join(BOOTSTORE, "boot_linux.img")
 LINUX_BOOT_FALLBACK = "/var/lib/caihong/boot/caihong-boot-linux.img"
 
+KSHIM_LABEL = "ARMADA_BOOT"
+KSHIM_HELPER = "/usr/lib/caihong/kshim_state.py"
+KSHIM_DEFAULT_DELAY = 5
+
 # 分区定位：Ubuntu 的 udev 只建 /dev/disk/by-partlabel/，
 # /dev/block/by-name 与 /dev/block/bootdevice/by-name 是 Android ueventd 的产物，
-# Linux 下根本不存在——之前只看后两个，所以「切换 Android」一直报找不到 boot_a。
+# Linux 下根本不存在。
 BY_PARTLABEL = "/dev/disk/by-partlabel"
 BYNAME = "/dev/block/by-name"
 BYNAME_ALT = "/dev/block/bootdevice/by-name"
 PART_DIRS = (BY_PARTLABEL, BYNAME, BYNAME_ALT)
-PROBE = 1 << 16          # 64 KB，足够覆盖 boot / dtbo 头
-TOLERANCE = 1 << 12      # 备份大小与分区大小允许 4 KB 误差
+PROBE = 1 << 16
+TOLERANCE = 1 << 12
 
 
 def die(msg, code=1):
@@ -99,12 +107,7 @@ def save_state(st):
     os.replace(tmp, STATE)
 
 
-def part(name):
-    """boot_a / dtbo_a 的块设备路径。
-
-    优先 /dev/disk/by-partlabel（Ubuntu udev），再退回 Android 的两个 by-name 目录，
-    都没有就按 GPT 分区名扫 lsblk 兜底（某些系统没装 60-persistent-storage.rules）。
-    """
+def part_or_none(name):
     for base in PART_DIRS:
         p = os.path.join(base, name)
         if os.path.exists(p):
@@ -114,8 +117,14 @@ def part(name):
         cols = line.split()
         if len(cols) >= 2 and cols[1] == name:
             return cols[0]
-    tried = "、".join(PART_DIRS)
-    die(f"找不到 {name} 分区（试过 {tried}，lsblk 也没有同名 PARTLABEL）")
+    return None
+
+
+def part(name):
+    p = part_or_none(name)
+    if p:
+        return p
+    die(f"找不到 {name} 分区（试过 {'、'.join(PART_DIRS)}，lsblk 也没有同名 PARTLABEL）")
 
 
 def part_size(path):
@@ -132,8 +141,11 @@ def linux_image():
 
 def role_of_boot_a():
     """靠内容比对判断 boot_a 里是谁：比前 64 KB，不看任何 flag。"""
+    dev = part_or_none("boot_a")
+    if not dev:
+        return "missing"
     try:
-        head = read_head(part("boot_a"))
+        head = read_head(dev)
     except OSError:
         return "unknown"
     for path, name in ((ANDROID_BOOT, "android"), (linux_image(), "linux")):
@@ -146,7 +158,6 @@ def role_of_boot_a():
 
 
 def backup_boot_a():
-    """把当前 boot_a 存一份（带 sha），返回 (路径, sha, 长度)。"""
     os.makedirs(PREV, exist_ok=True)
     ts = time.strftime("%Y%m%d-%H%M%S")
     dst = os.path.join(PREV, f"boot_a.{ts}.img")
@@ -183,7 +194,6 @@ def check_image(img, dev, label):
 
 
 def flash(img, dev):
-    """dd 到分区并回读校验，返回源文件 sha256。"""
     size = os.path.getsize(img)
     dst = part(dev)
     want = sha256(img)
@@ -212,28 +222,65 @@ def reboot():
     run(["systemctl", "reboot"], check=False)
 
 
-def cmd_status(a):
-    boot = part("boot_a")
-    role = role_of_boot_a()
-    have_android = os.path.exists(ANDROID_BOOT)
-    have_dtbo = os.path.exists(ANDROID_DTBO)
-    st = load_state()
-    if getattr(a, "short", False):
-        flag = "ok" if (have_android and have_dtbo) else "missing"
-        print(f"{role}|backups={flag}|pending={st.get('step', 'idle')}")
-        return
-    print(f"boot_a       : {boot}（{part_size(boot)} B）")
-    print(f"boot_a 内容  : {role}")
-    print(f"Android 备份 : {ANDROID_BOOT} {'存在' if have_android else '缺失'}")
-    print(f"dtbo 备份    : {ANDROID_DTBO} {'存在' if have_dtbo else '缺失'}")
-    img = linux_image()
-    print(f"Linux boot   : {img} {'存在' if os.path.exists(img) else '缺失'}")
-    print(f"state.step   : {st.get('step', 'idle')}")
-    if st.get("step") != "idle":
-        print(f"state.target : {st.get('target')}  started {st.get('started')}")
+# ---------------------------------------------------------------- kShimC v2
+def kshim_part():
+    return part_or_none(KSHIM_LABEL)
+
+
+def kshim_values():
+    """读 state.env 的默认项/延迟；不是 v2 布局就返回 None。"""
+    if not os.path.exists(KSHIM_HELPER):
+        return None
+    r = run([sys.executable, KSHIM_HELPER, "status", "--short"],
+            check=False, capture=True)
+    out = (r.stdout or "").strip()
+    if r.returncode != 0 or "default=" not in out:
+        return None
+    vals = {}
+    for token in out.split():
+        if "=" in token:
+            k, v = token.split("=", 1)
+            vals[k] = v
+    return vals
+
+
+def delay_text(value):
+    if value in (None, "", "auto"):
+        return "跟随清单"
+    if value == "0":
+        return "关（等按键）"
+    return f"{value} 秒"
+
+
+def cmd_switch_v2(target, a):
+    """v2 下真正的“切换”：只改 state.env，不碰任何分区。"""
+    vals = kshim_values() or {}
+    cur = vals.get("delay")
+    delay = cur
+    if cur in (None, "", "auto", "0"):
+        delay = str(KSHIM_DEFAULT_DELAY)
+        print(f"caihong-boot: boot_delay_s 原本是 {delay_text(cur)}，本次改成 "
+              f"{delay} 秒；否则重启后会停在开机菜单等按键。", file=sys.stderr)
+
+    r = run([sys.executable, KSHIM_HELPER, "set", target,
+             "--delay", delay, "--no-reboot"], capture=True)
+    print((r.stdout or "").strip())
+
+    name = "Android" if target == "android" else "Linux"
+    if a.no_reboot:
+        print(f"已把开机菜单默认项设为 {name}，倒计时 {delay_text(delay)}（未重启）")
+    else:
+        print(f"已把开机菜单默认项设为 {name}，倒计时 {delay_text(delay)}；"
+              f"未改 boot_a、未动 dtbo_a，即将重启")
+        reboot()
+    return 0
 
 
 def cmd_to_android(a):
+    if kshim_part() and kshim_values() is not None:
+        return cmd_switch_v2("android", a)
+
+    # ---- v1 回落：真写 boot_a / dtbo_a
     st = load_state()
     if st.get("step") != "idle":
         die(f"上一个切换未结算（{st.get('step')}），先 caihong-boot resume 或 rollback")
@@ -259,9 +306,14 @@ def cmd_to_android(a):
     print(f"boot_a 已还原为 Android（{boot_size} B），dtbo_a 已还原，即将重启")
     if not a.no_reboot:
         reboot()
+    return 0
 
 
 def cmd_to_linux(a):
+    if kshim_part() and kshim_values() is not None:
+        return cmd_switch_v2("linux", a)
+
+    # ---- v1 回落：Linux boot 写进 boot_a、dtbo_a 清零
     st = load_state()
     if st.get("step") != "idle":
         die(f"上一个切换未结算（{st.get('step')}），先 caihong-boot resume 或 rollback")
@@ -289,26 +341,109 @@ def cmd_to_linux(a):
     print("boot_a 已换成 Linux 内核，dtbo_a 已清零，即将重启")
     if not a.no_reboot:
         reboot()
+    return 0
+
+
+def cmd_to_stock(a):
+    """真正把原厂 boot 写回 boot_a = 移除开机菜单。默认只预检。"""
+    have = os.path.exists(ANDROID_BOOT)
+    size = os.path.getsize(ANDROID_BOOT) if have else 0
+    print(f"原厂 boot   : {ANDROID_BOOT} " + (f"存在（{size} B）" if have else "缺失"))
+    print("dtbo_a      : 本操作不改（v2 下它一直是原厂内容）")
+    kp = kshim_part()
+    print(f"ARMADA_BOOT : {kp or '（不存在）'}")
+    if kp:
+        print("恢复后       : kShimC 再也拉不起来，除非重刷 boot_kshim.img")
+    if not have or size <= 0:
+        die("没有可用的原厂 boot 镜像，拒绝继续")
+
+    if not a.yes:
+        print("\n预检完成，没有写入任何分区。")
+        print("要真正恢复原厂 boot：sudo caihong-boot to-stock --yes")
+        return 0
+
+    check_image(ANDROID_BOOT, "boot_a", "原厂 boot")
+    prev, prev_sha, prev_size = backup_boot_a()
+    st = {"step": "stock_flashing", "target": "stock",
+          "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+          "prev": os.path.basename(prev), "prev_sha256": prev_sha, "prev_size": prev_size}
+    save_state(st)
+
+    st["boot_sha256"] = flash(ANDROID_BOOT, "boot_a")
+    st["step"] = "stock_flashed"
+    save_state(st)
+    if role_of_boot_a() != "android":
+        die("写入后 boot_a 回读不是原厂内容，请用 fastboot 恢复")
+    print("boot_a 已还原为原厂 Android；开机菜单已移除，下次开机会直接进 Android")
+    return 0
+
+
+def cmd_status(a):
+    vals = kshim_values()
+    have_android = os.path.exists(ANDROID_BOOT)
+    have_dtbo = os.path.exists(ANDROID_DTBO)
+    backups = "ok" if (have_android and have_dtbo) else "missing"
+
+    if getattr(a, "short", False):
+        if vals is not None:
+            name = {"android": "Android", "linux": "Linux"}.get(
+                vals.get("default"), "菜单清单")
+            print(f"v2 默认 {name} · 倒计时 {delay_text(vals.get('delay'))} · 备份 {backups}")
+        else:
+            role = role_of_boot_a() if part_or_none("boot_a") else "missing"
+            print(f"v1 boot_a={role} · 备份 {backups}")
+        return 0
+
+    st = load_state()
+    print(f"布局        : {'v2（kShimC 外置启动）' if vals is not None else 'v1（boot_a 槽互换）'}")
+    kp = kshim_part()
+    print(f"ARMADA_BOOT : {kp or '（不存在）'}")
+    if vals is not None:
+        print(f"默认启动项  : {vals.get('default', 'manifest')}")
+        print(f"启动延迟    : {delay_text(vals.get('delay'))}")
+        print(f"state seq   : {vals.get('seq', '0')}")
+    ba = part_or_none("boot_a")
+    if ba:
+        role = role_of_boot_a()
+        note = "（v2 下 kShimC 补丁镜像会显示 unknown，属正常）" if vals is not None and role == "unknown" else ""
+        print(f"boot_a 内容 : {role}{note}（{part_size(ba)} B）")
+    else:
+        print("boot_a 内容 : 分区不存在")
+    print(f"救援副本    : boot {'存在' if have_android else '缺失'} / "
+          f"dtbo {'存在' if have_dtbo else '缺失'}")
+    print(f"state.step  : {st.get('step', 'idle')}")
+    if st.get("step") != "idle":
+        print(f"state.target: {st.get('target')}  started {st.get('started')}")
+    return 0
 
 
 def cmd_resume(_a):
+    if kshim_part() and kshim_values() is not None:
+        print("v2 不需要结算：state.env 是 8 KiB 块写 + CRC，半途断电的槽会被 CRC "
+              "校验拒绕，菜单自动回退到另一个槽。")
+        return 0
     st = load_state()
     step = st.get("step", "idle")
     if step == "idle":
         print("无待结算的切换")
-        return
+        return 0
     if step in ("linux_pending_boot", "android_pending_boot"):
         st["step"] = "idle"
         st["last_ok"] = {"target": st.get("target"),
                          "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
         save_state(st)
         print(f"确认 {st['last_ok']['target']} 切换成功，状态机归位")
-        return
+        return 0
     print(f"发现未完成状态 {step}，执行回滚")
-    cmd_rollback(None)
+    return cmd_rollback(None)
 
 
 def cmd_rollback(_a):
+    if kshim_part() and kshim_values() is not None:
+        print("v2 没有“切换前的 boot_a”可回滚：切换只改 state.env，boot_a 一直是 "
+              "kShimC 镜像。要把分区彻底恢复成原厂，用 caihong-boot to-stock 预检。",
+              file=sys.stderr)
+        return 2
     st = load_state()
     prev = st.get("prev")
     if not prev:
@@ -323,56 +458,71 @@ def cmd_rollback(_a):
     st["rolled_back_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     save_state(st)
     print("已把 boot_a 回滚到切换前内容（dtbo_a 未动）")
+    return 0
 
 
 def cmd_verify(_a):
+    if kshim_part() and kshim_values() is not None:
+        if not os.path.exists(KSHIM_HELPER):
+            die(f"缺少 {KSHIM_HELPER}")
+        r = run([sys.executable, KSHIM_HELPER, "verify"], check=False, capture=True)
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        print(out)
+        return r.returncode
+
     st = load_state()
     role = role_of_boot_a()
     print(f"boot_a 内容 : {role}")
     want = st.get("boot_sha256") or st.get("image_sha256")
     if not want:
         print("（无写入记录，跳过 sha 比对）")
-        return
+        return 0
     src = ANDROID_BOOT if role == "android" else linux_image()
     if not os.path.exists(src):
         print(f"（缺参照文件 {src}，跳过）")
-        return
+        return 0
     got = sha256(part("boot_a"), limit=os.path.getsize(src))
     print(f"boot_a sha  : {got}")
     print(f"expect      : {want}")
-    print("PASS" if got == want else "FAIL")
-    sys.exit(0 if got == want else 1)
+    ok = got == want
+    print("PASS" if ok else "FAIL")
+    return 0 if ok else 1
 
 
 def main():
     ap = argparse.ArgumentParser(prog="caihong-boot")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("status", help="查看 boot_a 内容与备份状态")
+    p = sub.add_parser("status", help="查看布局、默认启动项与救援副本")
     p.add_argument("--short", action="store_true", help="单行输出，给控制中心用")
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("to-android", help="把 boot_a / dtbo_a 还原成 Android 并重启")
+    p = sub.add_parser("to-android", help="v2：把开机菜单默认项设为 Android 并重启")
     p.add_argument("--no-reboot", action="store_true")
     p.set_defaults(func=cmd_to_android)
 
-    p = sub.add_parser("to-linux", help="把 Linux boot 写进 boot_a、清空 dtbo_a 并重启")
+    p = sub.add_parser("to-linux", help="v2：把开机菜单默认项设为 Linux 并重启")
     p.add_argument("--no-reboot", action="store_true")
     p.set_defaults(func=cmd_to_linux)
 
-    p = sub.add_parser("resume", help="结算上次切换或按需回滚")
+    p = sub.add_parser("to-stock", help="把原厂 boot 写回 boot_a（移除开机菜单）；默认只预检")
+    p.add_argument("--yes", action="store_true", help="真的写，不是预检")
+    p.set_defaults(func=cmd_to_stock)
+
+    p = sub.add_parser("resume", help="结算上次切换（v1）；v2 下只打印说明")
     p.set_defaults(func=cmd_resume)
 
-    p = sub.add_parser("rollback", help="把 boot_a 恢复到切换前")
+    p = sub.add_parser("rollback", help="v1：把 boot_a 恢复到切换前；v2 下改为提示")
     p.set_defaults(func=cmd_rollback)
 
-    p = sub.add_parser("verify", help="比对 boot_a 与记录里的 sha")
+    p = sub.add_parser("verify", help="校验 state.env 两槽 CRC / 或比对 boot_a sha")
     p.set_defaults(func=cmd_verify)
 
     a = ap.parse_args()
-    if a.func not in (cmd_status,) and os.geteuid() != 0:
+    readonly = (a.func is cmd_status) or (a.func is cmd_to_stock and not a.yes)
+    if not readonly and os.geteuid() != 0:
         die("需要 root（sudo caihong-boot …）")
-    a.func(a)
+    sys.exit(a.func(a) or 0)
 
 
 if __name__ == "__main__":
