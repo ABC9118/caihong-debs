@@ -62,11 +62,13 @@ PAIRS = [
         """            '预检',
             self._rescue_check)""",
     ),
+]
 
-    # ---- 新增 to-stock 预检方法
-    (
-        "    def tick(self):",
-        """    def _rescue_check(self):
+# 新方法的插入锚点是上一步刚写进去的那行，所以单独处理。
+ANCHOR = "            self._rescue_check)\n"
+
+METHOD = '''
+    def _rescue_check(self):
         try:
             r = subprocess.run([BOOTCTL, 'to-stock'], capture_output=True,
                                text=True, timeout=10)
@@ -77,10 +79,7 @@ PAIRS = [
         first = (out.splitlines() or ['已预检'])[0][:160]
         self.toast(('预检通过：' + first) if r.returncode == 0
                    else f'预检失败：{first}')
-
-    def tick(self):""",
-    ),
-]
+'''
 
 
 def main():
@@ -99,6 +98,17 @@ def main():
                 head = old.splitlines()[0][:70]
                 print(f"FAIL {path}: 命中 {n} 处（期望 1）: {head}", file=sys.stderr)
                 return 1
+
+        if "def _rescue_check(self)" not in text:
+            n = text.count(ANCHOR)
+            if n != 1:
+                print(f"FAIL {path}: 方法插入锚点命中 {n} 处", file=sys.stderr)
+                return 1
+            text = text.replace(ANCHOR, ANCHOR + METHOD, 1)
+            applied += 1
+        else:
+            skipped += 1
+
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
         print(f"OK {path}: 新写入 {applied} 条，已存在跳过 {skipped} 条")
