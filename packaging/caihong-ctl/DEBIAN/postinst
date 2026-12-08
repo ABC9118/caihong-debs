@@ -1,0 +1,8 @@
+#!/bin/sh
+# GitHub 网页上传会把文件存成 0644，git 里没有 +x。这里补一次，
+# 否则控制中心 pkexec /usr/local/bin/caihong-ctl 会 Permission denied。
+set -e
+if [ "$1" = "configure" ]; then
+    chmod 0755 /usr/local/bin/caihong-ctl 2>/dev/null || true
+fi
+exit 0

@@ -1,0 +1,20 @@
+Package: caihong-ctl
+Version: 0.2.2
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Section: utils
+Priority: optional
+Depends: bash, coreutils, python3
+Description: caihong backend CLI (polkit-gated)
+ The single privileged backend on the OnePlus Pad Pro (caihong). Every GUI
+ talks to the hardware through this one script: charge limit, power
+ profile, refresh rate, pen, backlight, Android slot switch, logs.
+ .
+ It is plain shell with no Python and no Qt, so it can be installed on any
+ desktop. It used to live inside caihong-tools-qt, which dragged PyQt6 and
+ qt6-wayland into a GNOME image that never used either; splitting it out
+ is why this package exists.
+ .
+ Callers use pkexec /usr/local/bin/caihong-ctl <verb>, with the polkit
+ rules shipped by caihong-platform. Do not add a GUI here.
