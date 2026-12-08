@@ -1,20 +1,15 @@
 Package: caihong-tools-qt
-Version: 0.2.2
-Architecture: arm64
+Version: 0.2.3
+Architecture: all
 Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
 Installed-Size: 0
-Section: utils
+Section: metapackages
 Priority: optional
-Depends: libc6, python3, python3-pyqt6, qt6-wayland
-Description: caihong charge panel and flashlight GUI
- Qt6 tools that talk to the caihong sysfs interfaces directly. They do not
- depend on Plasma, so they work under GNOME as well. qt6-wayland is needed
- because the GNOME session is Wayland-only.
+Depends: caihong-ctl
+Description: caihong Qt tools (retired, transitional)
+ Empty transitional package. The charge/flashlight Qt panels were dropped
+ from the image, the PyQt6 control centre moved to caihong-control-center,
+ and the polkit backend moved to caihong-ctl.
  .
- caihong-ctl lives here too: it is the polkit-gated backend that every
- other caihong tool calls through pkexec, and it is plain shell + stdlib
- Python with no Qt dependency at all.
- .
- The control centre moved out: as of 0.20261205.20 it ships as its own
- package, caihong-control-center (GTK4 + libadwaita, Architecture: all).
- Before that this package carried a PyQt6 build of it.
+ Kept only so that existing metapackage pins and old install lines still
+ resolve; it now just pulls caihong-ctl. Nothing installs Qt from here.
