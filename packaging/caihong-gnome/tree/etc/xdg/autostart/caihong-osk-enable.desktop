@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Caihong OSK 按钮
-Comment=登录后确保 caihong-osk 顶栏键盘按钮扩展处于启用状态
-Exec=sh -c "gnome-extensions enable caihong-osk@caihong.local >/dev/null 2>&1 || true"
-NoDisplay=true
-X-GNOME-Autostart-enabled=true
-OnlyShowIn=GNOME;
