@@ -1,0 +1,23 @@
+Architectures: arm64
+Codename: resolute
+Components: main
+Date: Tue, 08 Dec 2026 16:11:48 +0000
+Label: caihong
+Origin: caihong
+Suite: stable
+MD5Sum:
+ d1c51327c4de1f63971285a479eb2a3b              140 Release
+ e173fbb67cae5d2c2b60ac76b57267d5            18645 main/binary-arm64/Packages
+ fa9996c9358dc11c5aa164e1c6fa4630             7438 main/binary-arm64/Packages.gz
+SHA1:
+ dc020ecbaef22f6bb31f272ec6ef58d76f33b68f              140 Release
+ cb6675bc89114a8ab21e0c7edcca054dcd37671b            18645 main/binary-arm64/Packages
+ e4f113bc655a5cac5365a6111e948a581a24a250             7438 main/binary-arm64/Packages.gz
+SHA256:
+ ed97e95e903edc321765a174ad26bcf6dfcb9ff1ce5c43d443fcca8f99feed2f              140 Release
+ 61f0507ebc083def49a8106b32ac43b321a019be03a6360035e8132449e687bd            18645 main/binary-arm64/Packages
+ 88db814254964d636be5b3026e59847946da5dc47080272399b8072607c2a064             7438 main/binary-arm64/Packages.gz
+SHA512:
+ 7cb5a4833071360feb1418007d5692e1882521f0a960e463e9304b65e5c0dc628a16ea947e7296586d443640c09f8f409f835725b76cc6740825b398d143c095              140 Release
+ b3c21726e25347ac22a7d77d33f8887dda4df8062d0f217b687bc716a9ee09ca983ed28d3ff8619e4339fc94f354bde3022e4fdb9697b4df8ac67ee8a07908e3            18645 main/binary-arm64/Packages
+ 47afa75515957e2d0b1f7e0c51c6efde00728dfef16c9ff47d17509e73bf239e41035aa7760deb87c86af75c5d12ac6c1c1cf5d137a51d2bf9df45a968c60d51             7438 main/binary-arm64/Packages.gz

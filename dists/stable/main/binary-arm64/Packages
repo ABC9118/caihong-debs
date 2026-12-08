@@ -1,0 +1,434 @@
+Package: caihong-audio
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: alsa-ucm-conf, pipewire, wireplumber
+Filename: pool/main/caihong-audio_0.20261209.1_arm64.deb
+Size: 2130
+MD5sum: c02a39867ea2a4642504993c336a3f81
+SHA1: 586cc05e7907498d59c6023907b229a16db7d5af
+SHA256: 1636335a21cb41d72ea3a4847325ed29394150c4bf467e5fa29d0a1be8639d1b
+Section: sound
+Priority: optional
+Description: caihong ALSA UCM and speaker routing
+ UCM2 profile for Qualcomm sm8650 on this device, plus the routing helper
+ that switches between the four speakers, headphones and the pogo dock.
+
+Package: caihong-boot
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: caihong-platform, python3
+Filename: pool/main/caihong-boot_0.20261209.1_arm64.deb
+Size: 337380
+MD5sum: 6a7ad81ef9761fc9fb218b5c08c5a152
+SHA1: a204dc1e0834ed8fe846239ef3c18342bfcb995f
+SHA256: 2b1d6c3a8c48ffb2c64bdf89519f7c420f9fc96855c5642ecd0b5a78e62c2aae
+Section: admin
+Priority: optional
+Description: switch the Android/Linux boot default on caihong (kShimC v2)
+ 0.2.0 switches from "swap boot_a" to "edit the boot menu default":
+ switching now writes default_target into kshim/state.env on ARMADA_BOOT
+ and lets the kShimC menu take over. boot_a / dtbo_a are never touched,
+ because boot_a holds the patched (kShimC-carrying) Android kernel and
+ dtbo_a stays stock.
+ .
+ When ARMADA_BOOT is absent the package keeps the 0.1.x behaviour
+ (write boot_a / dtbo_a contents) so unpartitioned devices still work.
+ .
+ to-stock restores the stock boot_a by default as a dry run; only
+ --yes writes, and that form is deliberately not in sudoers.
+ .
+ Why not the slot attribute: on caihong (SM8650) qbootctl -s goes through
+ gpt_utils_set_xbl_boot_partition() -> set_boot_lun(), which points
+ bBootLunEn at the wrong LUN and drops the device into fastboot (9008
+ recovery only).
+
+Package: caihong-control-center
+Version: 0.20261209.1
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: python3, python3-gi, python3-cairo, python3-gi-cairo,
+ gir1.2-gtk-4.0, gir1.2-adw-1, caihong-ctl
+Breaks: caihong-tools-qt (<< 0.20261205.20), caihong-gnome (<< 0.20261205.20)
+Replaces: caihong-tools-qt (<< 0.20261205.20), caihong-gnome (<< 0.20261205.20)
+Filename: pool/main/caihong-control-center_0.20261209.1_all.deb
+Size: 20376
+MD5sum: 3c0399a51387972885d478aa478149ce
+SHA1: f2a4828c6980f0e0fa3aa3aabf8e26c2f1df03c3
+SHA256: 658e649dcf3e72dd790e47f04fcf42d7e206b9027bd17286ebd60344e9ec68d3
+Section: utils
+Priority: optional
+Description: caihong control center (GTK4 + libadwaita)
+ The single graphical entry point for the OnePlus Pad Pro (caihong):
+ charge limit, power profile, refresh rate, system switch, pen/backlight,
+ logs, plus a fullscreen colour-bars page for judging panel defects and
+ the 120Hz tearing.
+ .
+ One program, two file names: caihong-control-center (canonical) and
+ caihong-control-center-adw (kept because existing .desktop files and
+ scripts reference it). They are two independent copies, not a symlink,
+ so either can be edited without touching the other. At runtime the
+ application id is picked from argv[0] (io.github.abc9118.CaihongControl
+ vs ...CaihongControlAdw) so both can be started in the same session.
+ .
+ This package replaces the GUI previously shipped by caihong-tools-qt
+ (PyQt6) and caihong-gnome (standalone Adw build). The two old files are
+ gone from those packages, hence Replaces/Breaks.
+ .
+ Every privileged action goes through pkexec: caihong-ctl for the sysfs
+ knobs, caihong-display-mode (caihong-platform) for refresh rate, and
+ caihong-boot for the Android slot switch. The GUI itself never writes
+ sysfs directly except for read-only sampling.
+ .
+ python3-cairo 和 python3-gi-cairo 都要装：前者是 pycairo 本体，后者提供
+ GObject 与 cairo.Context 之间的 foreign struct 转换器。只装前者时
+ Gtk.DrawingArea 的 draw callback 会抛
+ "Couldn't find foreign struct converter for 'cairo.Context'"，
+ 表现是概览页一张折线都画不出来。
+
+Package: caihong-ctl
+Version: 0.20261209.1
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: bash, coreutils, python3
+Filename: pool/main/caihong-ctl_0.20261209.1_all.deb
+Size: 7898
+MD5sum: b9206fdfd869a064ee5d27e23df8a909
+SHA1: 6a014261b12784a969cddf4acb02b9b0c644b2b9
+SHA256: 61df5c940f6eea4ec76cb320d2be7b95885be1d301832f903891c55cf5e505f9
+Section: utils
+Priority: optional
+Description: caihong backend CLI (polkit-gated)
+ The single privileged backend on the OnePlus Pad Pro (caihong). Every GUI
+ talks to the hardware through this one script: charge limit, power
+ profile, refresh rate, pen, backlight, Android slot switch, logs.
+ .
+ It is plain shell with no Python and no Qt, so it can be installed on any
+ desktop. It used to live inside caihong-tools-qt, which dragged PyQt6 and
+ qt6-wayland into a GNOME image that never used either; splitting it out
+ is why this package exists.
+ .
+ Callers use pkexec /usr/local/bin/caihong-ctl <verb>, with the polkit
+ rules shipped by caihong-platform. Do not add a GUI here.
+
+Package: caihong-desktop-gnome
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-gnome, caihong-ctl, caihong-control-center, caihong-usbshare
+Recommends: gnome-shell-extension-appindicator, gnome-shell-extension-gesture-improvements, gnome-shell-extension-kimpanel, gnome-shell-extension-manager
+Filename: pool/main/caihong-desktop-gnome_0.20261209.1_arm64.deb
+Size: 1114
+MD5sum: ac08f74d04d92bca3bf4ceb4aa96a98d
+SHA1: 168c5f05301a60c45694f6ba586d666768d33fa8
+SHA256: 4d5e4790afc3a3e54d68d3b4e67c3e79f83794adc8ad37bb7c63d6b46eb3caf9
+Section: metapackages
+Priority: optional
+Description: caihong desktop metapackage (GNOME)
+ Pulls in device support plus the GNOME desktop integration. This is the
+ package the GNOME image installs; caihong-gnome provides the GDM config,
+ dconf defaults, and gschema overrides.
+ .
+ caihong-control-center is a hard dependency: it is the only graphical way
+ to set the charge limit, pick a power profile and switch refresh rate.
+ caihong-ctl is the pkexec backend (plain shell). It used to live inside
+ caihong-tools-qt, which pulled PyQt6 into the GNOME image; the dependency
+ now points at the split-out package so no Qt gets installed.
+ .
+ caihong-usbshare ships the USB mass-storage switch; it is a dependency so
+ the GNOME image gets it without touching the install list in the workflow.
+ .
+ The GNOME Shell extensions are Recommends (not Depends) on purpose: a
+ missing or renamed extension package must not block the whole metapackage
+ from installing.
+
+Package: caihong-desktop-kde
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: caihong-platform, caihong-kernel, caihong-sensors, caihong-audio, caihong-im, caihong-kde, caihong-boot, caihong-usbshare
+Filename: pool/main/caihong-desktop-kde_0.20261209.1_arm64.deb
+Size: 660
+MD5sum: 72a8b5bcae93bced41842ac4804fc4c4
+SHA1: b48c4e40f630013fc44d6c80a84beab06c65e7bc
+SHA256: fb3b5f09b31512102989049241e62c26eae652c7fdd4a2c3e6cf4b414655c4d9
+Section: metapackages
+Priority: optional
+Description: caihong desktop metapackage (KDE Plasma)
+ Pulls in device support plus the KDE desktop integration.
+
+Package: caihong-fastrpc
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: libc6
+Filename: pool/main/caihong-fastrpc_0.20261209.1_arm64.deb
+Size: 40282818
+MD5sum: b4b3aad3318786124109744a00145c32
+SHA1: d8c8b954ed482249943007514aab844af08e7b7d
+SHA256: 79c084f5b3942bbb1677138d8bc6582e9c7333cd1508903c317dafb2be5a928e
+Section: libs
+Priority: optional
+Description: Qualcomm FastRPC and QNN HTP runtime for caihong
+ libcdsprpc plus the signed DSP skels used by the NPU. Not required for
+ basic desktop use; needed by camera post-processing and NPU workloads.
+
+Package: caihong-gnome
+Version: 0.20261209.1
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: caihong-platform, gnome-shell, gnome-session, gdm3, nautilus,
+ caihong-control-center
+Recommends: caihong-desktop-gnome
+Conflicts: caihong-kde
+Filename: pool/main/caihong-gnome_0.20261209.1_all.deb
+Size: 7226
+MD5sum: 2cbe5813b78b12c89d8c23927c5f2d3b
+SHA1: 402f35f1cc63c1de58b559d21722d5fe340e2394
+SHA256: 176fc727d82064ad4012fa5eb06def78ec130556b6b3f4990b936e09a5b46dd4
+Section: gnome
+Priority: optional
+Description: GNOME defaults for caihong
+ GDM config, GNOME defaults, and the inverse of what caihong-kde does:
+ on GNOME sleep/suspend must stay usable, so this package unmasks the
+ sleep targets that caihong-kde masks, and hands the power key back to
+ logind/the PMIC instead of stealing short presses.
+ .
+ The control centre no longer lives here: it moved to caihong-control-center
+ (GTK4 + libadwaita, Architecture: all), which is why this package carries
+ a hard dependency on it instead of python3-gi / gir1.2-adw-1 itself.
+ .
+ gnome-terminal is deliberately NOT a dependency: Ubuntu 26.04 ships
+ gnome-console (kgx) as the default terminal, and pulling gnome-terminal
+ in addition produced two terminal entries.
+
+Package: caihong-im
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: python3, libinput-tools
+Filename: pool/main/caihong-im_0.20261209.1_arm64.deb
+Size: 7832
+MD5sum: 3ee4cc2834cf96ba1705ba8290e90e96
+SHA1: da04c40c1fb185cb1956f6885cd650b75e64f67e
+SHA256: 5fb9220f7d2102580471c099a0d139829efe10183b58eaf392ae7f09d450836a
+Section: utils
+Priority: optional
+Description: input method and stylus button helpers for caihong
+ Hardware-keyboard detection extracted from the KDE-only script, the stylus
+ barrel-button mapping, and the pogo keyboard cleanup helper. Shared by both
+ desktops.
+
+Package: caihong-kde
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: caihong-platform, plasma-desktop, sddm
+Filename: pool/main/caihong-kde_0.20261209.1_arm64.deb
+Size: 1858
+MD5sum: 6f6a884554fd66ccf6f190728a066324
+SHA1: 239180e0aa92483600750ff19a40f5fe68f04bb8
+SHA256: f686819d19acbc6d8ca93c70f89b5a26b058c905e42b0b14874e39e095cdd8a0
+Section: kde
+Priority: optional
+Description: KDE Plasma defaults for caihong
+ SDDM config, kwinrc / KScreen / powerdevil defaults, virtual keyboard wiring
+ and the first-login service that re-applies them for new users.
+
+Package: caihong-kernel
+Version: 7.3.0+git65fe223.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: kmod
+Conflicts: linux-image-generic, linux-image-virtual, linux-image-unsigned-generic
+Filename: pool/main/caihong-kernel_7.3.0+git65fe223.20261209.1_arm64.deb
+Size: 100023212
+MD5sum: d7c90374ae16beac833bddf91778c5d2
+SHA1: fc277661db66f387ed493dedb98bdbcdb8c36f62
+SHA256: 75114f94aaea4c0c819c0add5ac686e849db2c6f7ffab95f5622924f7255ce65
+Section: kernel
+Priority: optional
+Description: caihong kernel modules and firmware (prebuilt, vermagic pinned)
+ Kernel modules and Qualcomm firmware taken from the working caihong Linux image.
+ The vermagic is pinned to 7.3.0-g65fe223c56b8-dirty so the modules match the
+ boot image flashed by fastboot. This package never touches the boot partition.
+
+Package: caihong-keyring
+Version: 0.20261209.1
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: gnupg, apt
+Filename: pool/main/caihong-keyring_0.20261209.1_all.deb
+Size: 3490
+MD5sum: c82a7afc4d80839b61a75792fa1d9a52
+SHA1: 2bc6d9b3ae9a593aa093afe8358cab945fb3d20a
+SHA256: 381b9e799c04b6da46ac5f79337935b123f479b69fccf0167c1bc91c330d3b57
+Section: admin
+Priority: optional
+Description: caihong apt repository signing key and source templates
+ Ships the repository public key plus two source templates. No apt
+ source is enabled by default: an unreachable source must never make
+ apt update fail. Use caihong-apt-setup local|online to enable one.
+
+Package: caihong-libcamera
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: libc6, libgstreamer1.0-0
+Replaces: libcamera0.7, gstreamer1.0-libcamera
+Filename: pool/main/caihong-libcamera_0.20261209.1_arm64.deb
+Size: 858460
+MD5sum: 3a2717783ec98301ed6e842859ce7cb0
+SHA1: f815a6ccc385db4d55e04f4ffa2b855ca2353b6f
+SHA256: 0407ff9f998607cb3cecf31bf16d9b38b4eb4c13789c7b1012e99d2458a51505
+Section: libs
+Priority: optional
+Description: prebuilt libcamera for caihong cameras
+ libcamera 0.7 with the Qualcomm camss pipeline, the gstreamer element and
+ qcam. Built against the same ABI as the shipped image.
+ .
+ Replaces (not Conflicts) the two distro packages that own the same paths:
+ libcamera0.7 and gstreamer1.0-libcamera. They stay installed so that
+ gnome-snapshot, which Depends: gstreamer1.0-libcamera, is not dragged out
+ by apt; only the two colliding files change owner.
+
+Package: caihong-platform
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: systemd, udev, kmod, e2fsprogs, network-manager, bluez,
+ alsa-ucm-conf, iio-sensor-proxy, python3, python3-gi, polkitd, zstd,
+ dosfstools, iw, util-linux-extra
+Recommends: openssh-server, chrony, power-profiles-daemon | tuned
+Replaces: bluez, alsa-ucm-conf
+Filename: pool/main/caihong-platform_0.20261209.1_arm64.deb
+Size: 6174148
+MD5sum: ecdb8587c93f746ece40c8d0ff2bf741
+SHA1: eb00496dbb461467f97665bd6a661aadcb477c68
+SHA256: fd972161557440e0d849aa94d97e74eeb98ac33c9ce21ad168fc73ec8e935ef9
+Section: admin
+Priority: optional
+Description: OnePlus Pad Pro (caihong) device support, desktop-agnostic
+ Udev rules, systemd units, CLI helpers and system configuration for the
+ OnePlus Pad Pro (OPD2404 / SM8650). Contains nothing that depends on a
+ specific desktop: safe to install alongside KDE Plasma or GNOME.
+ .
+ Also ships two device-specific overrides of distro conffiles: bluez's
+ /etc/bluetooth/main.conf and alsa-ucm-conf's SM8650-MTP.conf (Replaces:
+ takes them over per Debian policy 7.6.1). See packaging/overrides.tsv.
+ .
+ iw is a hard dependency: caihong-wifi-regdom / caihong-wifi-regdom.service
+ 用它把监管域从 CN 改成 world（00）。wcn7850 固件对 CN 执行得太严，
+ 会把 5GHz 非 DFS 信道整个从 phy 里抹掉。
+ .
+ python3-gi is a hard dependency: caihong-display-mode talks to
+ org.gnome.Mutter.DisplayConfig over the session D-Bus, and the control
+ centre calls it through pkexec for live refresh-rate switching.
+ .
+ util-linux-extra is a hard dependency for hwclock; chrony is a Recommends
+ because systemd-timesyncd may own the clock on some images.
+ .
+ power-profiles-daemon is a Recommends and caihong-ppd-bridge listens to it:
+ the kernel has no platform_profile, so PPD's own profiles do nothing, and
+ the bridge rewrites them into caihong-perf calls that actually touch
+ scaling_max_freq, GPU max_freq and refresh rate.
+ .
+ The power knob ships as a tuned profile (/etc/tuned/profiles/caihong),
+ but tuned itself is only a Recommends: plasma-desktop may pull
+ power-profiles-daemon, and hard-conflicting with it would make this
+ package uninstallable on a stock desktop image.
+
+Package: caihong-sensors
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: libc6, iio-sensor-proxy
+Filename: pool/main/caihong-sensors_0.20261209.1_arm64.deb
+Size: 9736496
+MD5sum: 5e6275b21787ac12dd2dcabfc435e4b5
+SHA1: 9b78ec5951337dd75331c824ce2ad18542517a50
+SHA256: dcc2efca2fb10812602ab6c42470bba80ffb599cc9b91cc4710309ec3088d9ea
+Section: misc
+Priority: optional
+Description: caihong SSC sensor stack and calibration data
+ SLPI/SSC userspace (hexagonrpcd, libssc) plus the sensor registry and
+ calibration blobs under /var/lib/caihong-ssc. Without these the device has
+ no accelerometer, gyroscope or ambient light.
+
+Package: caihong-tools-qt
+Version: 0.20261209.1
+Architecture: all
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: caihong-ctl
+Filename: pool/main/caihong-tools-qt_0.20261209.1_all.deb
+Size: 17966
+MD5sum: db7004d9490ed5cc975582904e050771
+SHA1: 74b3c47cfa6984a76535e8dd5e71f9d66825f527
+SHA256: b8ea33e387d7eb4ea04c3c1241f906791054cce9298eb07f57d0f4e551f60eb6
+Section: metapackages
+Priority: optional
+Description: caihong Qt tools (retired, transitional)
+ Empty transitional package. The charge/flashlight Qt panels were dropped
+ from the image, the PyQt6 control centre moved to caihong-control-center,
+ and the polkit backend moved to caihong-ctl.
+ .
+ Kept only so that existing metapackage pins and old install lines still
+ resolve; it now just pulls caihong-ctl. Nothing installs Qt from here.
+
+Package: caihong-usbshare
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: exfatprogs, util-linux, psmisc
+Filename: pool/main/caihong-usbshare_0.20261209.1_arm64.deb
+Size: 3606
+MD5sum: 2a44fceaf93def0ed5b489430b44b1f6
+SHA1: 26d64a87c7a18a93fed44d4e6bc6357cbd696fc5
+SHA256: 0a59c8be375a58d48628d3f7b2390d447d9333290d6626fbfc0142e1073313f9
+Section: admin
+Priority: optional
+Description: expose a shared exFAT image to a PC over USB mass storage
+ Turns a sparse exFAT image into a USB mass-storage LUN through configfs,
+ so a Windows or macOS host sees it as a removable disk named CAIHONG.
+ .
+ The image stays loop-mounted at /mnt/caihong-share while the tablet uses
+ it, and is detached before being handed to the host. Mass storage is
+ exclusive: writing from both sides at once corrupts the filesystem.
+ .
+ caihong-usbshare on / off / status controls the switch.
+
+Package: caihong-vaapi
+Version: 0.20261209.1
+Architecture: arm64
+Maintainer: Chen Guanwen <ABC9118@users.noreply.github.com>
+Installed-Size: 0
+Depends: libc6, libva2
+Filename: pool/main/caihong-vaapi_0.20261209.1_arm64.deb
+Size: 182866
+MD5sum: d6709e1611a40177ca9ff66b2d583dfd
+SHA1: 6a09334aceb2a2200665e632e085e9587d34c1dd
+SHA256: 8340157c7692a123a9a3324b5e90cc91a99ca995ff711e41ab464ca6a10b791d
+Section: libs
+Priority: optional
+Description: Iris VA-API driver for caihong (SM8650)
+ Prebuilt qcom_drv_video.so so hardware video decode works in Firefox,
+ Chromium and mpv without recompiling mesa.
+
