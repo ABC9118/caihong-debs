@@ -36,6 +36,7 @@ caihong-libcamera	/usr/libexec/libcamera
 caihong-libcamera	/usr/bin/qcam
 caihong-libcamera	/usr/share/caihong/libcamera-build-info
 
+caihong-ctl	/usr/local/bin/caihong-ctl
 caihong-tools-qt	/usr/local/bin/caihong-flashlight-gui
 caihong-tools-qt	/usr/share/applications/caihong-
 
