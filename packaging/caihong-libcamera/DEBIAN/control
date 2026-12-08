@@ -6,7 +6,12 @@ Installed-Size: 0
 Section: libs
 Priority: optional
 Depends: libc6, libgstreamer1.0-0
+Replaces: libcamera0.7, gstreamer1.0-libcamera
 Description: prebuilt libcamera for caihong cameras
  libcamera 0.7 with the Qualcomm camss pipeline, the gstreamer element and
- qcam. Built against the same ABI as the shipped image; do not mix with the
- distro libcamera packages.
+ qcam. Built against the same ABI as the shipped image.
+ .
+ Replaces (not Conflicts) the two distro packages that own the same paths:
+ libcamera0.7 and gstreamer1.0-libcamera. They stay installed so that
+ gnome-snapshot, which Depends: gstreamer1.0-libcamera, is not dragged out
+ by apt; only the two colliding files change owner.
